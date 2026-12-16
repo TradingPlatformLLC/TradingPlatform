@@ -77,6 +77,7 @@ async function loadDashboard() {
     }
     renderDashboard(d);
     if (document.querySelector('.tab.active').dataset.tab === "spy") renderSpy(d.technicals);
+    if (document.querySelector('.tab.active').dataset.tab === "history") loadHistory();  // keeps the "so far" grade current
   } catch (e) {
     showError(`Could not load dashboard: ${e.message}`);
   }
@@ -813,11 +814,45 @@ async function loadHistory() {
 
 const pct = (v) => (v == null ? "–" : `${Math.round(v)}%`);
 
+const pctMove = (r) => `<span class="${r >= 0 ? "bull-text" : "bear-text"}">${r >= 0 ? "+" : ""}${fmt(r, 2)}%</span>`;
+const previewSource = (v) => v.source === "pre-market" ? `pre-market ${fmtTime(v.as_of)}`
+  : v.source === "closed" ? "at the close (official 4:15 PM ET)" : `as of ${fmtTime(v.as_of)}`;
+
+function previewHtml(p, full) {  // the grade a waiting day would get if SPY closed at the latest price
+  const v = p.preview;
+  const head = `<p>SPY is at <strong>${fmt(v.price, 2)}</strong> (${pctMove(v.return_pct)} vs the ${fmt(v.prev_close, 2)} previous close, ${esc(previewSource(v))}).
+    If it closed there, the actual score would be <strong class="${tone(v.actual_score)}-text">${signed(v.actual_score)} ${esc(v.actual_label)}</strong>
+    against the predicted <strong class="${tone(p.overall)}-text">${signed(p.overall)}</strong>: error ${signed(v.error)} ·
+    <span class="hit ${v.direction_hit ? "yes" : "no"}">${v.direction_hit ? "✓ right call" : "✗ wrong call"}</span>.</p>`;
+  const rule = Math.abs(p.overall) < 20
+    ? `The prediction was Neutral (${signed(p.overall)}), so it counts as right if the actual score stays between −19 and +19 (a move of less than about ${fmt(0.5 * (p.expected_move_pct || 1), 2)}%).`
+    : `The prediction was ${p.overall > 0 ? "bullish" : "bearish"}, so it counts as right if SPY closes ${p.overall > 0 ? "above" : "below"} ${fmt(v.prev_close, 2)}.`;
+  const learn = v.adjustments?.length
+    ? `<ul>${v.adjustments.map((a) => `<li>${esc(a.text)}</li>`).join("")}</ul>` : `<p class="muted small">No meaningful weight changes – the prediction is close to the move so far.</p>`;
+  return `${head}<p class="muted small">${esc(rule)} One expected move (±${fmt(p.expected_move_pct || 1, 2)}% today, from the VIX) = 40 points.</p>
+    ${full ? `<h4>What the model would learn if it closed here</h4>${learn}` : ""}
+    <p class="muted small">Nothing is saved yet – the real grade and learning happen after 4:15 PM ET using the official close.</p>`;
+}
+
+function renderLiveGrade(h) {
+  const p = h.predictions.slice().reverse().find((x) => !x.outcome && x.preview);
+  if (!p) { $("liveGrade").innerHTML = ""; return; }
+  const wasOpen = $("liveGrade").querySelector("details")?.open;
+  $("liveGrade").innerHTML = `<div class="card live-grade">
+    <div class="card-title">${esc(shortDate(p.target_date))} so far – waiting for the close <span class="live-tag">not final</span></div>
+    ${previewHtml(p, false)}
+    ${p.preview.adjustments?.length ? `<details class="comp-why"><summary>What the model would learn if it closed here (${p.preview.adjustments.length} change${p.preview.adjustments.length === 1 ? "" : "s"})</summary>
+      <ul>${p.preview.adjustments.map((a) => `<li>${esc(a.text)}</li>`).join("")}</ul></details>` : ""}
+  </div>`;
+  if (wasOpen) $("liveGrade").querySelector("details").open = true;
+}
+
 function renderHistoryTab(h) {
+  renderLiveGrade(h);
   const st = h.stats, graded = h.predictions.filter((p) => p.outcome);
   $("histNote").textContent = h.demo
     ? "DEMO: a year (250 days) of simulated scans. The simulated market secretly reacts 1.7× harder to bearish geopolitical news, 1.4× harder to bullish earnings, half as much to bullish sentiment, 1.6× harder to momentum and only 0.4× to VIX readings. The weights move toward those values gradually; daily moves are noisy, so the other weights wander a little too, and rarer kinds of news take months to show up."
-    : "Every scan is saved as a prediction, graded after the close against what SPY actually did, and used to adjust the weights. Scan before the open for the cleanest grading.";
+    : "The first full scan of each trading day is saved as that day's prediction, graded after the close against what SPY actually did, and used to adjust the weights. Until then, the yellow \"so far\" numbers show what it would get if SPY closed at the latest price. Scan before the open for the cleanest grading.";
   $("learnReset").disabled = h.demo;
 
   const improving = st.first_half && st.second_half
@@ -873,10 +908,20 @@ function renderHistoryTab(h) {
     (h.predictions.slice().reverse().slice(0, state.showAllPreds ? undefined : 60).map((p) => {
       predRegistry.set(p.target_date, p);
       const o = p.outcome;
+      const v = p.preview;
+      if (!o && v) {  // waiting for the close: show where it stands right now, marked as not final
+        return `<tr class="clickable pending-row" data-pred="${esc(p.target_date)}" tabindex="0" role="button">
+        <td>${esc(shortDate(p.target_date))} <span class="live-tag">so far</span></td>
+        <td><strong class="${tone(p.overall)}-text">${signed(p.overall)}</strong> <span class="muted small">${esc(p.label)}</span></td>
+        <td>${pctMove(v.return_pct)} <span class="muted small">${esc(previewSource(v))}</span></td>
+        <td><strong class="${tone(v.actual_score)}-text">${signed(v.actual_score)}</strong> <span class="muted small">${esc(v.actual_label)}</span></td>
+        <td>${signed(v.error)}</td>
+        <td><span class="hit ${v.direction_hit ? "yes" : "no"} soft">${v.direction_hit ? "✓ on track" : "✗ off track"}</span></td></tr>`;
+      }
       return `<tr class="clickable" data-pred="${esc(p.target_date)}" tabindex="0" role="button">
         <td>${esc(shortDate(p.target_date))}</td>
         <td><strong class="${tone(p.overall)}-text">${signed(p.overall)}</strong> <span class="muted small">${esc(p.label)}</span></td>
-        <td>${o ? `<span class="${o.return_pct >= 0 ? "bull-text" : "bear-text"}">${o.return_pct >= 0 ? "+" : ""}${fmt(o.return_pct, 2)}%</span>` : "<span class='muted'>waiting for close</span>"}</td>
+        <td>${o ? pctMove(o.return_pct) : "<span class='muted'>waiting for close</span>"}</td>
         <td>${o ? `<strong class="${tone(o.actual_score)}-text">${signed(o.actual_score)}</strong> <span class="muted small">${esc(o.actual_label)}</span>` : ""}</td>
         <td>${o ? signed(o.error) : ""}</td>
         <td>${o ? `<span class="hit ${o.direction_hit ? "yes" : "no"}">${o.direction_hit ? "✓ right" : "✗ wrong"}</span>` : ""}</td></tr>`;
@@ -910,10 +955,11 @@ function openPrediction(p, anchor) {
     <div class="meta"><span>Prediction for ${esc(new Date(p.target_date + "T12:00:00").toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric", year: "numeric" }))}</span></div>
     <h3 id="modalTitle">Predicted <span class="${tone(p.overall)}-text">${signed(p.overall)} ${esc(p.label)}</span></h3>
     <div class="numbers">News ${signed(p.news_score)} · SPY technicals ${signed(p.tech_score)}${p.expected_move_pct ? ` · expected move ±${fmt(p.expected_move_pct, 2)}%` : ""}</div>
-    <h4>What actually happened</h4>
+    <h4>${o || !p.preview ? "What actually happened" : "So far today"}</h4>
     ${o ? `<p>SPY closed at ${fmt(o.close, 2)} (${o.return_pct >= 0 ? "+" : ""}${fmt(o.return_pct, 2)}%), an actual score of
        <strong class="${tone(o.actual_score)}-text">${signed(o.actual_score)} ${esc(o.actual_label)}</strong>.
        Error ${signed(o.error)} · <span class="hit ${o.direction_hit ? "yes" : "no"}">${o.direction_hit ? "✓ right call" : "✗ wrong call"}</span></p>`
+      : p.preview ? `<p class="muted small"><span class="live-tag">so far</span> Not graded yet – this is where it stands right now.</p>${previewHtml(p, true)}`
       : `<p class="muted">Not graded yet – waiting for the close on this day.</p>`}
     <h4>SPY technicals at the time</h4>
     ${techBreakdownHtml(p)}

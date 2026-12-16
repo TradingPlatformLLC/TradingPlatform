@@ -19,6 +19,7 @@ How it works
 
 from __future__ import annotations
 
+import copy
 import math
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
@@ -115,6 +116,23 @@ def saved_prediction(now: datetime | None = None) -> dict | None:
 
 def record_prediction(brief: dict, tech: dict, model: dict, now: datetime | None = None) -> dict:
     now = now or datetime.now(ET)
+    rec = make_prediction(brief, tech, model, now)
+    preds = storage.load(PRED_KEY, [])
+    existing = next((p for p in preds if p["target_date"] == rec["target_date"]), None)
+    # One prediction per trading day: the first full scan made ON that day. A scan from the evening or
+    # weekend before is a stand-in until then; later scans that day (and quick updates) only refresh
+    # the screen, so the history grades what you saw when you first planned the day.
+    if existing and (existing.get("outcome") or made_on_target_day(existing)):
+        return {**existing, "kept": True}
+    preds = [p for p in preds if p is not existing]
+    preds.append(rec)
+    preds.sort(key=lambda p: p["target_date"])
+    storage.save(PRED_KEY, preds[-500:])
+    return rec
+
+
+def make_prediction(brief: dict, tech: dict, model: dict, now: datetime) -> dict:
+    """A scan's prediction record (not saved)."""
     comps = [{"key": c.get("key") or c["name"], "name": c["name"], "score": c["score"], "weight": c["weight"],
               "detail": c.get("detail", ""), "reasons": c.get("reasons", [])} for c in tech.get("components", [])]
     news, overall = predict(brief["categories"], tech["score"], model, comps)
@@ -137,17 +155,6 @@ def record_prediction(brief: dict, tech: dict, model: dict, now: datetime | None
         "outcome": None,
         "learned": False,
     }
-    preds = storage.load(PRED_KEY, [])
-    existing = next((p for p in preds if p["target_date"] == rec["target_date"]), None)
-    # One prediction per trading day: the first full scan made ON that day. A scan from the evening or
-    # weekend before is a stand-in until then; later scans that day (and quick updates) only refresh
-    # the screen, so the history grades what you saw when you first planned the day.
-    if existing and (existing.get("outcome") or made_on_target_day(existing)):
-        return {**existing, "kept": True}
-    preds = [p for p in preds if p is not existing]
-    preds.append(rec)
-    preds.sort(key=lambda p: p["target_date"])
-    storage.save(PRED_KEY, preds[-500:])
     return rec
 
 
@@ -167,7 +174,10 @@ def grade(rec: dict, spy: pd.DataFrame) -> dict | None:
     i = idx.index(rec["target_date"])
     if i == 0:
         return None
-    close, prev = float(closes.iloc[i]), float(closes.iloc[i - 1])
+    return _outcome(rec, float(closes.iloc[i]), float(closes.iloc[i - 1]))
+
+
+def _outcome(rec: dict, close: float, prev: float) -> dict:
     ret = (close / prev - 1) * 100
     act = actual_score(ret, rec.get("expected_move_pct"))
     pred = rec["overall"]
@@ -178,6 +188,31 @@ def grade(rec: dict, spy: pd.DataFrame) -> dict | None:
     return {"close": round(close, 2), "prev_close": round(prev, 2), "return_pct": round(ret, 2),
             "actual_score": act, "actual_label": label_for(act), "error": round(act - pred, 1),
             "direction_hit": hit}
+
+
+def preview(rec: dict, spy: pd.DataFrame, quote: dict | None, model: dict, now: datetime | None = None) -> dict | None:
+    """For a day still waiting for the close: the grade it would get, and what the model would learn,
+    if SPY closed at the latest price. Nothing is saved; the real grade comes after 4:15 PM ET."""
+    now = now or datetime.now(ET)
+    day = pd.Timestamp(rec["target_date"])
+    before = spy[spy.index < day]
+    if before.empty:
+        return None
+    prev = float(before["Close"].iloc[-1])
+    qtime = datetime.fromisoformat(quote["time"]) if quote and quote.get("time") else None
+    if day in spy.index:
+        price, source = float(spy.loc[day, "Close"]), "regular"
+        if now.date().isoformat() == rec["target_date"] and (now.hour, now.minute) >= (16, 0):
+            source = "closed"  # today's close, official once Yahoo settles it at 4:15 PM ET
+    elif qtime and qtime.date().isoformat() == rec["target_date"] and quote.get("session") == "pre-market":
+        price, source = float(quote["price"]), "pre-market"
+    else:
+        return None  # the day hasn't started trading yet
+    out = _outcome(rec, price, prev)
+    trial = copy.deepcopy(model)
+    changes = learn({**rec, "outcome": out}, trial)
+    as_of = qtime.isoformat() if qtime and qtime.date().isoformat() == rec["target_date"] else now.isoformat()
+    return {**out, "price": out["close"], "source": source, "as_of": as_of, "adjustments": changes}
 
 
 def _day_complete(target: str, now: datetime) -> bool:
@@ -333,13 +368,44 @@ def stats(preds: list[dict]) -> dict:
     return out
 
 
+def demo_spy():
+    from .market_data import demo_series
+
+    return demo_series(settings.ticker), None
+
+
+def _demo_today(model: dict) -> dict:
+    """Demo mode: today's scan, waiting for the close, so the live preview can be seen."""
+    from .demo_data import sample_brief
+    from .market_data import demo_series
+    from .technicals import analyze
+
+    tech = analyze(demo_series(settings.ticker), demo_series("^VIX")).to_dict()
+    now = datetime.now(ET).replace(hour=8, minute=45, second=0, microsecond=0)
+    return make_prediction(sample_brief(), tech, model, now)
+
+
 def history_payload() -> dict:
     if settings.demo_mode:
         from .demo_data import demo_learning_history
 
         preds, model = demo_learning_history()
+        preds = preds + [_demo_today(model)]
+        spy, quote = demo_spy()
     else:
         preds, model = storage.load(PRED_KEY, []), load_model()
+        spy, quote = None, None
+        if any(not p["outcome"] for p in preds):
+            from .market_data import get_daily, latest_quote
+
+            spy, src = get_daily(settings.ticker)
+            quote = latest_quote(settings.ticker)
+            if src == "demo":
+                spy = None  # never preview against sample data
+    today = datetime.now(ET).date().isoformat()
+    if spy is not None:
+        preds = [{**p, "preview": preview(p, spy, quote, model)} if not p["outcome"] and p["target_date"] <= today else p
+                 for p in preds]
     return {"predictions": preds, "model": model, "stats": stats(preds),
             "categories": [{"key": c.key, "name": c.name} for c in CATEGORIES],
             "tech_parts": [{"key": k, "name": n} for k, n in TECH_PARTS.items()],

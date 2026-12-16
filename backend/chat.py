@@ -221,6 +221,15 @@ def snapshot(dash: dict, history: dict | None, page: str, asked: str = "") -> st
                        f"tech {_signed(p['tech_score'])}{'; ' + parts if parts else ''}) -> SPY {oc.get('return_pct', 0):+.2f}%, "
                        f"actual score {_signed(oc.get('actual_score'))}, "
                        f"{'right call' if oc.get('direction_hit') else 'wrong call'}")
+        for p in history.get("predictions", []):
+            v = p.get("preview")
+            if p.get("outcome") or not v:
+                continue
+            out.append(f"- {p['target_date']} (WAITING FOR THE CLOSE, not final): predicted {_signed(p['overall'])}; SPY now "
+                       f"{v['price']} ({v['return_pct']:+.2f}% vs {v['prev_close']}, {v['source']}); if it closed here the "
+                       f"actual score would be {_signed(v['actual_score'])}, error {_signed(v['error'])}, "
+                       f"{'right call' if v['direction_hit'] else 'wrong call'}. It would learn: "
+                       + ("; ".join(a["text"] for a in v.get("adjustments", [])) or "no meaningful changes"))
         # Full detail for any dates the trader mentioned (e.g. from "Ask AI about this day").
         by_date = {p["target_date"]: p for p in history.get("predictions", [])}
         for d in list(dict.fromkeys(re.findall(r"\d{4}-\d{2}-\d{2}", asked)))[:3]:

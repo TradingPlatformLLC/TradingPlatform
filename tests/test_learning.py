@@ -164,3 +164,30 @@ def test_old_saved_model_gets_technical_weights(tmp_store):
     del old["tech_multipliers"]
     storage.save(learning.MODEL_KEY, old)
     assert learning.load_model()["tech_multipliers"]["momentum"] == {"pos": 1.0, "neg": 1.0}
+
+
+def test_waiting_day_shows_what_it_would_get_if_it_closed_now():
+    rec = record("2026-12-15", geopolitics=-60)  # a bearish call
+    model_before = learning.load_model()
+    snapshot = repr(model_before)
+    idx = pd.to_datetime(["2026-12-12", "2026-12-15"])
+    spy = pd.DataFrame({"Open": [600, 600], "High": [601, 601], "Low": [590, 590], "Close": [600.0, 594.0],
+                        "Volume": [1, 1]}, index=idx)
+    now = datetime(2026, 12, 15, 13, 0, tzinfo=ET)
+    v = learning.preview(rec, spy, {"time": now.isoformat(), "price": 594.0, "session": "regular"}, model_before, now)
+    assert v["source"] == "regular" and v["return_pct"] == -1.0 and v["actual_score"] < 0
+    assert v["error"] == round(v["actual_score"] - rec["overall"], 1)
+    assert isinstance(v["adjustments"], list)
+    assert repr(model_before) == snapshot  # a preview never changes the weights
+    assert storage.load("model") is None  # and nothing saved
+    assert storage.load("predictions")[0]["outcome"] is None
+
+    # before the open, the pre-market price is used
+    pre = spy.iloc[:1]
+    early = datetime(2026, 12, 15, 8, 0, tzinfo=ET)
+    v = learning.preview(rec, pre, {"time": early.isoformat(), "price": 597.0, "session": "pre-market"}, model_before, early)
+    assert v["source"] == "pre-market" and v["return_pct"] == -0.5
+    # the evening before, there is nothing to preview yet
+    eve = datetime(2026, 12, 14, 19, 0, tzinfo=ET)
+    assert learning.preview(rec, pre, {"time": eve.isoformat(), "price": 599.0, "session": "after-hours"},
+                            model_before, eve) is None
