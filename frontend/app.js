@@ -1172,7 +1172,7 @@ function timingText(t) {
   if (t.scoring_s != null) parts.push(`news + AI scoring ${secs(t.scoring_s)}`);
   if (t.summary_s != null) parts.push(`AI summary ${secs(t.summary_s)}`);
   if (t.load_s >= 2) parts.push(`loading the model ${secs(t.load_s)}`);
-  if (t.tokens_per_s) parts.push(`AI speed ${Math.round(t.tokens_per_s)} words/s · ${t.tokens} written`);
+  if (t.tokens_per_s) parts.push(`AI speed ${Math.round(t.tokens_per_s)} tokens/s · ${t.tokens} tokens written`);
   return parts.length ? ` · ${parts.join(" · ")}` : "";
 }
 

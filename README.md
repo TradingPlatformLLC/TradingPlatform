@@ -200,7 +200,7 @@ window open while you use the app; close it to stop the app.
   loaded into the graphics card, and the calendar and SPY charts are fetched at the same time as
   the news is scored. When a scan finishes, the bar under the header shows where the time went
   (news download, AI scoring, AI summary, model loading) and the AI's writing speed. On a recent
-  12 GB card a 9B model writes roughly 40+ words/s; far below that usually means part of the model
+  12 GB card a 9B model writes roughly 40+ tokens (word pieces) a second; far below that usually means part of the model
   is running on the CPU (check `ollama ps`). If you have spare GPU memory, raise `OLLAMA_CONCURRENCY`.
 - **No stuck scans:** each model call may write at most `OLLAMA_MAX_TOKENS` tokens (thinking
   included) and take at most `OLLAMA_TIMEOUT` seconds. A call that hits either limit is retried
