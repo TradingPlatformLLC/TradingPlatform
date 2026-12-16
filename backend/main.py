@@ -12,7 +12,7 @@ from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse
+from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
 
 from . import calendar_service, learning, scoring, storage
@@ -273,6 +273,20 @@ async def learning_reset():
 app.mount("/static", StaticFiles(directory=FRONTEND_DIR), name="static")
 
 
+@app.middleware("http")
+async def no_stale_frontend(request, call_next):
+    """Make browsers re-check the page, CSS and JS on every load, so an update shows up immediately."""
+    response = await call_next(request)
+    if request.url.path == "/" or request.url.path.startswith("/static/"):
+        response.headers["Cache-Control"] = "no-cache"
+    return response
+
+
 @app.get("/")
 async def index():
-    return FileResponse(FRONTEND_DIR / "index.html")
+    # Version-stamp the CSS/JS links with the files' modification times as a second guard against caching.
+    html = (FRONTEND_DIR / "index.html").read_text(encoding="utf-8")
+    for name in ("styles.css", "app.js"):
+        v = int((FRONTEND_DIR / name).stat().st_mtime)
+        html = html.replace(f"/static/{name}", f"/static/{name}?v={v}")
+    return HTMLResponse(html)

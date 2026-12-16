@@ -117,25 +117,35 @@ function renderCategories(cats) {
   if (!cats.length) { el.innerHTML = "<div class='muted'>No category scores yet.</div>"; return; }
   el.innerHTML = cats.map((c) => {
     const w = Math.abs(c.score) / 2;
-    const srcs = (c.sources || []).map((s) => `<a href="${esc(s.url)}" target="_blank" rel="noopener noreferrer">${esc(s.title)}</a>`).join("");
     return `<div class="card cat" tabindex="0">
       <div class="cat-head"><span class="cat-name">${esc(c.name)}</span>
         <span class="cat-score ${tone(c.score)}-text">${signed(c.score)}</span></div>
       <div class="div-bar" title="${signed(c.score)} on a -100..+100 scale"><div class="mid"></div>
         <div class="fill ${c.score >= 0 ? "pos" : "neg"}" style="width:${w}%"></div></div>
       <div class="cat-meta"><span>${labelFor(c.score)}</span><span>Confidence ${Math.round(c.confidence * 100)}%</span></div>
-      <div class="cat-headline">${esc(c.headline)}</div>
-      <div class="cat-detail">
-        <p>${esc(c.rationale)}</p>
-        ${c.key_events?.length ? `<ul>${c.key_events.map((k) => `<li>${esc(k)}</li>`).join("")}</ul>` : ""}
-        ${srcs ? `<h4>Sources</h4><div class="sources">${srcs}</div>` : ""}
-      </div></div>`;
+      <div class="cat-headline">${esc(c.headline)}</div></div>`;
   }).join("");
-  el.querySelectorAll(".cat").forEach((c) => {
-    const toggle = (ev) => { if (ev.target.tagName !== "A") c.classList.toggle("open"); };
-    c.addEventListener("click", toggle);
-    c.addEventListener("keydown", (ev) => { if (ev.key === "Enter") toggle(ev); });
+  el.querySelectorAll(".cat").forEach((card, i) => {
+    card.setAttribute("role", "button");
+    card.title = "Click for the full story and sources";
+    const open = () => openCategory(cats[i], card);
+    card.addEventListener("click", open);
+    card.addEventListener("keydown", (ev) => { if (ev.key === "Enter") open(); });
   });
+}
+
+function openCategory(c, anchor) {
+  const srcs = (c.sources || []).map((s) => `<a href="${esc(s.url)}" target="_blank" rel="noopener noreferrer">${esc(s.title)}</a>`).join("");
+  $("modalBody").innerHTML = `
+    <div class="meta"><span>${esc(labelFor(c.score))}</span><span>· Confidence ${Math.round(c.confidence * 100)}%</span></div>
+    <h3 id="modalTitle">${esc(c.name)} <span class="${tone(c.score)}-text">${signed(c.score)}</span></h3>
+    <div class="numbers">${esc(c.headline)}</div>
+    <h4>Why this score</h4>
+    <p>${esc(c.rationale || "")}</p>
+    ${c.key_events?.length ? `<h4>Key developments</h4><ul>${c.key_events.map((k) => `<li>${esc(k)}</li>`).join("")}</ul>` : ""}
+    <h4>Sources</h4>
+    ${srcs ? `<div class="links">${srcs}</div>` : `<p class="muted small">No source links for this category${state.dash?.brief?.demo ? " in demo data" : ""}.</p>`}`;
+  showModal(anchor);
 }
 
 /* ---------------- charts (plain SVG) ---------------- */
@@ -325,7 +335,7 @@ function relatedNews(e) {
     ${!specific && items.length ? `<div class="muted small">General ${esc(cat.name.toLowerCase())} headlines – none mention this event directly.</div>` : ""}`;
 }
 
-function openEvent(e) {
+function openEvent(e, anchor) {
   const numbers = e.notes ? `<div class="numbers">${esc(e.notes)}</div>` : "";
   $("modalBody").innerHTML = `
     <div class="meta"><span class="imp ${esc(e.importance)}">${esc(IMPORTANCE_TEXT[e.importance] || e.importance)}</span>
@@ -339,10 +349,10 @@ function openEvent(e) {
     <h4>Links</h4>
     <div class="links">${(e.links || []).map((l) =>
       `<a href="${esc(l.url)}" target="_blank" rel="noopener noreferrer">${esc(l.title)}</a>`).join("")}</div>`;
-  showModal();
+  showModal(anchor);
 }
 
-function openDay(isoDate) {
+function openDay(isoDate, anchor) {
   const evs = (state.cal?.events || []).filter((e) => e.date === isoDate);
   const nice = new Date(isoDate + "T12:00:00").toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric", year: "numeric" });
   $("modalBody").innerHTML = `<h3 id="modalTitle">${esc(nice)}</h3>` + (evs.length
@@ -350,31 +360,87 @@ function openDay(isoDate) {
         ${e.time_et ? `<span class="muted small">${esc(e.time_et)}</span> ` : ""}${esc(e.title)}</li>`).join("")}</ul>
        <div class="muted small">Click an event for details and links.</div>`
     : `<p class="muted">No scheduled market events on this day.</p>`);
-  showModal();
+  showModal(anchor);
 }
 
-let lastFocus = null;
-function showModal() {
-  lastFocus = document.activeElement;
+/* The popup is a speech bubble placed next to whatever was clicked, with an arrow pointing at it.
+   It goes to the right of the item if there's room, else the left, else below or above.
+   On narrow screens, or with nothing to point at, it's centered. */
+let lastFocus = null, anchorEl = null;
+function showModal(anchor) {
+  const open = !$("modal").hidden;
+  // Clicking inside the bubble (e.g. an event in a day's list) keeps it pointing at the original item.
+  if (!(open && anchor && $("bubble").contains(anchor))) anchorEl = anchor || null;
+  if (!open) lastFocus = document.activeElement;
   $("modal").hidden = false;
-  $("modalClose").focus();
+  $("bubble").scrollTop = 0;
+  placeBubble();
+  $("modalClose").focus({ preventScroll: true });
 }
 function closeModal() {
   $("modal").hidden = true;
-  if (lastFocus) lastFocus.focus();
+  anchorEl = null;
+  if (lastFocus) lastFocus.focus({ preventScroll: true });
 }
+
+function placeBubble() {
+  const b = $("bubble"), arrow = $("bubbleArrow");
+  const vw = window.innerWidth, vh = window.innerHeight, gap = 14, m = 8;
+  b.classList.remove("centered");
+  b.style.left = b.style.top = b.style.maxHeight = "";
+  const r = anchorEl && anchorEl.isConnected ? anchorEl.getBoundingClientRect() : null;
+  if (!r || vw < 640 || r.bottom < 0 || r.top > vh) {
+    b.classList.add("centered"); arrow.hidden = true; return;
+  }
+  const w = b.offsetWidth;
+  let h = b.offsetHeight;
+  const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+  let side, left, top;
+  if (r.right + gap + w <= vw - m) { side = "left"; left = r.right + gap; }
+  else if (r.left - gap - w >= m) { side = "right"; left = r.left - gap - w; }
+  if (side) {
+    top = clamp(r.top + r.height / 2 - h / 2, m, vh - h - m);
+  } else {
+    left = clamp(r.left + r.width / 2 - w / 2, m, vw - w - m);
+    const below = vh - m - (r.bottom + gap), above = r.top - gap - m;
+    if (h <= below) { side = "top"; top = r.bottom + gap; }
+    else if (h <= above) { side = "bottom"; top = r.top - gap - h; }
+    else if (Math.max(below, above) >= 200) {
+      // Too tall for either side: use the roomier side and let the bubble scroll inside.
+      h = Math.max(below, above);
+      b.style.maxHeight = `${h}px`;
+      if (below >= above) { side = "top"; top = r.bottom + gap; } else { side = "bottom"; top = m; }
+    } else { b.classList.add("centered"); arrow.hidden = true; return; }
+  }
+  b.style.left = `${left}px`; b.style.top = `${top}px`;
+  // arrow: a rotated square straddling the bubble edge that faces the item
+  arrow.hidden = false;
+  arrow.className = `bubble-arrow ${side}`;
+  const half = 7;
+  if (side === "left" || side === "right") {
+    const y = clamp(r.top + r.height / 2, top + 16, top + h - 16);
+    arrow.style.top = `${y - half}px`;
+    arrow.style.left = `${side === "left" ? left - half : left + w - half}px`;
+  } else {
+    const x = clamp(r.left + r.width / 2, left + 16, left + w - 16);
+    arrow.style.left = `${x - half}px`;
+    arrow.style.top = `${side === "top" ? top - half : top + h - half}px`;
+  }
+}
+window.addEventListener("resize", () => { if (!$("modal").hidden) placeBubble(); });
+window.addEventListener("scroll", () => { if (!$("modal").hidden) placeBubble(); }, true);
 $("modalClose").onclick = closeModal;
 $("modal").addEventListener("click", (ev) => { if (ev.target === $("modal")) closeModal(); });
 document.addEventListener("keydown", (ev) => {
   if (ev.key === "Escape" && !$("modal").hidden) closeModal();
-  if (ev.key === "Enter" && ev.target.dataset?.ev) openEvent(evRegistry.get(ev.target.dataset.ev));
+  if (ev.key === "Enter" && ev.target.dataset?.ev) openEvent(evRegistry.get(ev.target.dataset.ev), ev.target);
 });
 document.addEventListener("click", (ev) => {
   if (ev.target.closest("a")) return;
   const evEl = ev.target.closest("[data-ev]");
-  if (evEl) { const e = evRegistry.get(evEl.dataset.ev); if (e) openEvent(e); return; }
+  if (evEl) { const e = evRegistry.get(evEl.dataset.ev); if (e) openEvent(e, evEl); return; }
   const cell = ev.target.closest(".cal-cell[data-date]");
-  if (cell) openDay(cell.dataset.date);
+  if (cell) openDay(cell.dataset.date, cell);
 });
 
 /* ---------------- score history & learning ---------------- */
@@ -455,7 +521,7 @@ function renderHistoryTab(h) {
 }
 
 const predRegistry = new Map();
-function openPrediction(p) {
+function openPrediction(p, anchor) {
   const names = Object.fromEntries((state.hist?.categories || []).map((c) => [c.key, c.name]));
   const o = p.outcome;
   $("modalBody").innerHTML = `
@@ -472,14 +538,14 @@ function openPrediction(p) {
       <td><strong class="${tone(c.score)}-text">${signed(c.score)}</strong></td></tr>`).join("")}</table>
     ${p.adjustments ? `<h4>What the model learned</h4>${p.adjustments.length
       ? `<ul>${p.adjustments.map((a) => `<li>${esc(a.text)}</li>`).join("")}</ul>` : `<p class="muted">No meaningful changes.</p>`}` : ""}`;
-  showModal();
+  showModal(anchor);
 }
 document.addEventListener("click", (ev) => {
   const row = ev.target.closest("[data-pred]");
-  if (row) openPrediction(predRegistry.get(row.dataset.pred));
+  if (row) openPrediction(predRegistry.get(row.dataset.pred), row);
 });
 document.addEventListener("keydown", (ev) => {
-  if (ev.key === "Enter" && ev.target.dataset?.pred) openPrediction(predRegistry.get(ev.target.dataset.pred));
+  if (ev.key === "Enter" && ev.target.dataset?.pred) openPrediction(predRegistry.get(ev.target.dataset.pred), ev.target);
 });
 $("learnReset").onclick = async () => {
   if (!confirm("Reset all learned weights back to 1.00 and the default news/technicals blend? Your prediction history is kept.")) return;
