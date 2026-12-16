@@ -25,7 +25,8 @@ PAGES = {"dashboard": "Dashboard", "spy": "SPY Analysis", "calendar": "Calendar"
 MAX_TURNS = 12          # earlier messages are dropped so the conversation fits in the model's memory
 MAX_MESSAGE_CHARS = 4000
 CHAT_CTX = 16384        # the snapshot is ~3-5k tokens; leave room for thinking and the answer
-CHAT_MAX_TOKENS = 4096
+CHAT_MIN_TOKENS = 2048  # thinking + answer get whatever the context has left, never less than this
+MAX_CONTINUES = 3       # an answer that still runs out of room is continued this many times
 
 HOW_SCORES_WORK = f"""HOW THE APP'S NUMBERS ARE MADE (use this to explain; never contradict it)
 
@@ -95,8 +96,11 @@ Rules:
 - If something isn't in the snapshot, say you don't have it. Never invent news, prices or numbers.
 - You may say whether a reading looks stretched or what would change it (e.g. "a close back above the EMA9
   would turn that -30 into +30"), but don't promise outcomes. This is decision support, not financial advice.
+- The news vs technicals weights are LEARNED (they start at 55% / 45% and shift as days are graded); quote
+  the weights shown in the snapshot and never call them fixed. The same goes for the chart mix.
 - Plain English, short paragraphs or bullets, no jargon without a quick explanation. Keep answers brief
-  (usually under 200 words) unless asked for more. Times are US Eastern (ET) unless stated.
+  (usually under 200 words) unless asked for more, and always finish your answer: if you show a
+  calculation, give the result. Times are US Eastern (ET) unless stated.
 """
 
 
@@ -394,46 +398,87 @@ def build_messages(context: str, messages: list[dict]) -> list[dict]:
     return [{"role": "system", "content": f"{SYSTEM}\n\n{HOW_SCORES_WORK}\n\n{context}"}] + convo
 
 
+def _answer_room(messages: list[dict]) -> int:
+    """Tokens left for thinking and the answer once the prompt is in (about 3.5 characters a token)."""
+    prompt = sum(len(m.get("content", "")) for m in messages) / 3.5
+    return max(CHAT_MIN_TOKENS, int(max(settings.ollama_num_ctx, CHAT_CTX) - prompt - 512))
+
+
+async def _stream_once(kwargs: dict, result: dict) -> AsyncIterator[dict]:
+    """One streamed model call. Fills result: text written, and whether it ran out of room."""
+    from . import llm
+
+    try:
+        stream = await asyncio.wait_for(llm._client().chat(**kwargs), timeout=settings.ollama_timeout)
+    except Exception as exc:
+        if "think" not in kwargs or "think" not in str(exc).lower():
+            raise
+        kwargs.pop("think")  # this model doesn't take the thinking switch
+        stream = await asyncio.wait_for(llm._client().chat(**kwargs), timeout=settings.ollama_timeout)
+    it = stream.__aiter__()
+    while True:
+        try:
+            part = await asyncio.wait_for(it.__anext__(), timeout=settings.ollama_timeout)
+        except StopAsyncIteration:
+            break
+        msg = part.message
+        if getattr(msg, "thinking", None) and not result.get("thought"):
+            result["thought"] = True
+            yield {"type": "thinking"}
+        if msg.content:
+            result["text"] = result.get("text", "") + msg.content
+            yield {"type": "text", "text": msg.content}
+        if getattr(part, "done", False) and getattr(part, "done_reason", None) == "length":
+            result["cut_off"] = True
+
+
 async def stream_answer(messages: list[dict]) -> AsyncIterator[dict]:
     """Yield {"type": "thinking"} while the model reasons, {"type": "text", "text"} for the answer,
-    then {"type": "done"} – or {"type": "error", "message"}."""
+    then {"type": "done"} – or {"type": "error", "message"}.
+
+    Answers are never left cut off: the model gets all the room the context has left, and if it
+    still runs out, it is asked to carry on from where it stopped (thinking off, so the room goes to
+    the answer) and the parts are joined. If it spent all its room thinking, it answers again with
+    thinking off."""
     from . import llm
 
     think = llm._think_value()
-    kwargs = dict(model=settings.ollama_model, messages=messages, stream=True, keep_alive="15m",
-                  options={"temperature": 0.3, "num_ctx": max(settings.ollama_num_ctx, CHAT_CTX),
-                           "num_predict": CHAT_MAX_TOKENS})
-    if think is not None:
-        kwargs["think"] = think
+    base = dict(model=settings.ollama_model, stream=True, keep_alive="15m")
+    opts = lambda msgs: {"temperature": 0.3, "num_ctx": max(settings.ollama_num_ctx, CHAT_CTX),  # noqa: E731
+                         "num_predict": _answer_room(msgs)}
     try:
-        try:
-            stream = await asyncio.wait_for(llm._client().chat(**kwargs), timeout=settings.ollama_timeout)
-        except Exception as exc:
-            if "think" not in kwargs or "think" not in str(exc).lower():
-                raise
-            kwargs.pop("think")  # this model doesn't take the thinking switch
-            stream = await asyncio.wait_for(llm._client().chat(**kwargs), timeout=settings.ollama_timeout)
-        said_thinking, wrote, cut_off = False, False, False
-        it = stream.__aiter__()
-        while True:
-            try:
-                part = await asyncio.wait_for(it.__anext__(), timeout=settings.ollama_timeout)
-            except StopAsyncIteration:
+        kwargs = {**base, "messages": messages, "options": opts(messages)}
+        if think is not None:
+            kwargs["think"] = think
+        result: dict = {}
+        async for ev in _stream_once(kwargs, result):
+            yield ev
+        answer = result.get("text", "")
+        if result.get("cut_off") and not answer.strip():
+            # All its room went on thinking: answer directly.
+            result = {}
+            retry = {**base, "messages": messages, "options": opts(messages)}
+            if think is not None:
+                retry["think"] = False
+            async for ev in _stream_once(retry, result):
+                yield ev
+            answer = result.get("text", "")
+        for _ in range(MAX_CONTINUES):
+            if not result.get("cut_off") or not answer.strip():
                 break
-            msg = part.message
-            if getattr(msg, "thinking", None) and not said_thinking:
-                said_thinking = True
-                yield {"type": "thinking"}
-            if msg.content:
-                wrote = True
-                yield {"type": "text", "text": msg.content}
-            if getattr(part, "done", False) and getattr(part, "done_reason", None) == "length":
-                cut_off = True
-        if cut_off:
-            yield {"type": "text", "text": ("\n\n_(The answer was cut off – it ran out of room. Ask a narrower "
-                                             "question, or turn AI thinking off in Settings for shorter answers.)_"
-                                             if wrote else "The model spent all its room thinking and didn't "
-                                             "answer. Try again, or turn AI thinking off in Settings.")}
+            more = messages + [{"role": "assistant", "content": answer},
+                               {"role": "user", "content": "You were cut off. Continue your answer exactly where it "
+                                                           "stopped – don't repeat anything or start over."}]
+            result = {}
+            cont = {**base, "messages": more, "options": opts(more)}
+            if think is not None:
+                cont["think"] = False
+            async for ev in _stream_once(cont, result):
+                yield ev
+            answer += result.get("text", "")
+        if result.get("cut_off"):
+            yield {"type": "text", "text": "\n\n_(This answer is very long and was stopped. Ask about one part of it "
+                                           "for the rest.)_"}
         yield {"type": "done"}
     except asyncio.TimeoutError:
         yield {"type": "error", "message": f"Ollama didn't answer within {settings.ollama_timeout:.0f} seconds. "

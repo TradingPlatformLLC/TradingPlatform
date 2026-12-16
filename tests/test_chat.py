@@ -110,11 +110,36 @@ def test_answer_streams_with_a_thinking_notice(monkeypatch):
     assert seen["stream"] is True and seen["options"]["num_ctx"] >= chat.CHAT_CTX
 
 
-def test_cut_off_answer_says_so(monkeypatch):
+def test_answer_that_ran_out_of_room_while_thinking_is_asked_again_without_thinking(monkeypatch):
+    calls = []
+
     async def fake(**kw):
-        return Stream([part(thinking="..."), part(done=True, reason="length")])
+        calls.append(kw)
+        if kw.get("think"):
+            return Stream([part(thinking="..."), part(done=True, reason="length")])
+        return Stream([part("The answer.", done=True, reason="stop")])
+    monkeypatch.setattr(llm, "_think_value", lambda: True)
     evs = collect(monkeypatch, fake)
-    assert evs[-2]["type"] == "text" and "thinking" in evs[-2]["text"] and evs[-1] == {"type": "done"}
+    assert [e for e in evs if e["type"] == "text"] == [{"type": "text", "text": "The answer."}]
+    assert evs[-1] == {"type": "done"} and calls[-1]["think"] is False
+
+
+def test_a_cut_off_answer_is_continued_until_finished(monkeypatch):
+    calls = []
+
+    async def fake(**kw):
+        calls.append(kw)
+        if len(calls) == 1:
+            return Stream([part(thinking="..."), part("Calculation: (+16 × 0.5"), part(done=True, reason="length")])
+        return Stream([part("5) + (−5 × 0.45) = +6."), part(done=True, reason="stop")])
+    monkeypatch.setattr(llm, "_think_value", lambda: True)
+    evs = collect(monkeypatch, fake)
+    text = "".join(e["text"] for e in evs if e["type"] == "text")
+    assert text == "Calculation: (+16 × 0.55) + (−5 × 0.45) = +6." and evs[-1] == {"type": "done"}
+    assert "cut off" not in text and len(calls) == 2
+    cont = calls[1]
+    assert cont["think"] is False and cont["messages"][-2] == {"role": "assistant", "content": "Calculation: (+16 × 0.5"}
+    assert calls[0]["options"]["num_predict"] >= chat.CHAT_MIN_TOKENS   # all the room the context has left
 
 
 def test_ollama_not_running_gives_a_plain_message(monkeypatch):
