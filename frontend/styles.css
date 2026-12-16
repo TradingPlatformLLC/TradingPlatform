@@ -260,7 +260,8 @@ table.kv td:last-child { text-align: right; }
 .spy-live .ext { color: var(--text-secondary); }
 
 /* chart range switcher */
-.chart-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; flex-wrap: wrap; }
+.chart-head { display: flex; align-items: flex-start; gap: 10px; flex-wrap: wrap; }
+.chart-head .card-title { flex: 1 1 auto; }
 .seg { display: inline-flex; background: var(--surface-2); border: 1px solid var(--border); border-radius: 8px; padding: 2px; }
 .seg button { background: none; border: 0; color: var(--text-secondary); font: inherit; font-size: 12px;
   padding: 5px 12px; border-radius: 6px; cursor: pointer; white-space: nowrap; }
@@ -289,3 +290,15 @@ table.kv td:last-child { text-align: right; }
 .set-row input:disabled { opacity: .45; }
 .set-group .muted.small { margin-top: 8px; line-height: 1.5; }
 .set-status { margin-top: 14px; }
+
+/* candlestick chart */
+#priceChart { height: 430px; }
+.icon-btn.small { width: 30px; height: 30px; }
+.chart .level-label { font-size: 10px; paint-order: stroke; stroke: var(--surface-1); stroke-width: 3px; }
+.chart .price-tag { font-size: 11px; font-weight: 700; fill: #fff; }
+.chart .vol-label { font-size: 10px; fill: var(--text-secondary); }
+.legend .leg { cursor: pointer; }
+.legend .leg:hover { color: var(--text-primary); text-decoration: line-through; }
+.tooltip .ohlc { display: grid; grid-template-columns: repeat(4, auto); gap: 2px 10px; margin: 4px 0; font-variant-numeric: tabular-nums; }
+.swatch { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 8px; vertical-align: -1px; }
+.set-row.dim > span { opacity: .55; }

@@ -366,83 +366,186 @@ function spyLiveHtml(t) {
   return parts.join("");
 }
 
-/* Price chart range: today (1-minute), the last 5 sessions (5-minute) or 120 daily sessions. */
+/* ---------------- SPY price chart: candles, indicators, key levels ----------------
+   Ranges: 1 Day (5-minute candles, extended hours), 1 Week (15-minute, last 5 sessions) and
+   120 Sessions (daily). What's drawn follows the chart gear menu (settingsData.chart). */
 let chartSpan = localStorage.getItem("spyChartSpan") || "120";
 const intraCache = {};
-const legend = (series, extra = "") => {
-  $("priceLegend").innerHTML = series.map((s) => `<span><i style="background:${s.color}"></i>${s.label}</span>`).join("") + extra;
-};
+const CHART_DEFAULTS = { type: "candles", volume: true, sma20: true, sma50: true, sma200: true, ema9: false, ema21: false,
+  bbands: false, vwap: true, support_resistance: true, session_hl: true, prior_day_hl: true, premarket_hl: false,
+  prev_close: true, ext_shading: true };
+const chartPrefs = () => ({ ...CHART_DEFAULTS, ...(settingsData?.chart || {}) });
+
+// Every toggle in the chart gear menu: key, label, colour (for the swatch and the line), and where it applies.
+const CHART_ITEMS = [
+  { group: "Moving averages & bands", items: [
+    { key: "sma20", label: "SMA 20", color: "#338ced" },
+    { key: "sma50", label: "SMA 50", color: "#e76624" },
+    { key: "sma200", label: "SMA 200", color: "#9887ef" },
+    { key: "ema9", label: "EMA 9", color: "#22d3ee" },
+    { key: "ema21", label: "EMA 21", color: "#f472b6" },
+    { key: "bbands", label: "Bollinger Bands (20, 2)", color: "#94a3b8" },
+    { key: "vwap", label: "VWAP", color: "#facc15", only: "intraday" },
+  ] },
+  { group: "Levels", items: [
+    { key: "support_resistance", label: "Support & resistance", color: "#16b84a", note: "From swing highs/lows on the daily chart" },
+    { key: "session_hl", label: "Session high / low", color: "#e5e5e5" },
+    { key: "prior_day_hl", label: "Prior day high / low", color: "#c084fc" },
+    { key: "premarket_hl", label: "Pre-market high / low", color: "#60a5fa", only: "1d" },
+    { key: "prev_close", label: "Previous close", color: "#a3a3a3" },
+  ] },
+  { group: "Display", items: [
+    { key: "volume", label: "Volume bars", color: "#777" },
+    { key: "ext_shading", label: "Shade pre-market / after-hours", color: "#555", only: "1d" },
+  ] },
+];
+const ITEM = Object.fromEntries(CHART_ITEMS.flatMap((g) => g.items).map((it) => [it.key, it]));
+const applies = (it, span) => !it.only || (it.only === "intraday" ? span !== "120" : it.only === span);
+
+function chartLegend(overlays, band, levels, span) {
+  const p = chartPrefs();
+  const chips = [];
+  for (const o of overlays) chips.push([o.key, o.label, o.color, false]);
+  if (band) chips.push(["bbands", "Bollinger", ITEM.bbands.color, false]);
+  const seen = new Set();
+  for (const lv of levels) if (!seen.has(lv.key)) { seen.add(lv.key); chips.push([lv.key, ITEM[lv.key].label, lv.color, true]); }
+  if (p.volume) chips.push(["volume", "Volume", "#777", false]);
+  $("priceLegend").innerHTML = chips.map(([key, label, color, dashed]) =>
+    `<span class="leg" data-legend="${esc(key)}" title="Click to hide – or use the chart gear for more">
+      <i style="${dashed ? `background:none;border-top:1px dashed ${color};height:0` : `background:${color}`}"></i>${esc(label)}</span>`).join("")
+    || "<span class='muted'>No indicators on – use the chart gear to add some.</span>";
+}
+
+function keyLevels(span, d) {
+  // Horizontal lines for the current range, from the daily analysis (support/resistance, prior day)
+  // and the intraday data (session and pre-market high/low).
+  const p = chartPrefs(), t = state.dash?.technicals, L = t?.levels || {}, iv = d?.levels || {};
+  const out = [];
+  const add = (key, value, label, dash) => { if (p[key] && value != null) out.push({ key, value, label, color: ITEM[key].color, dash }); };
+  if (p.support_resistance) {
+    (L.resistances || []).slice(0, 3).forEach((r) => out.push({ key: "support_resistance", value: r.price, label: `R (${r.touches}×)`, color: "#eb6263", dash: "6 4" }));
+    (L.supports || []).slice(0, 3).forEach((s) => out.push({ key: "support_resistance", value: s.price, label: `S (${s.touches}×)`, color: "#16b84a", dash: "6 4" }));
+  }
+  if (span === "120") {
+    add("session_hl", L.session_high, "Session H", "2 3"); add("session_hl", L.session_low, "Session L", "2 3");
+    add("prior_day_hl", L.prior_day_high, "Prior H", "8 3 2 3"); add("prior_day_hl", L.prior_day_low, "Prior L", "8 3 2 3");
+    const h = t?.history || [];
+    add("prev_close", h.length > 1 ? h[h.length - 2].c : null, "Prev close", "4 4");
+  } else {
+    add("session_hl", iv.session_high, "Session H", "2 3"); add("session_hl", iv.session_low, "Session L", "2 3");
+    add("prior_day_hl", iv.prior_day_high, "Prior H", "8 3 2 3"); add("prior_day_hl", iv.prior_day_low, "Prior L", "8 3 2 3");
+    if (span === "1d") { add("premarket_hl", iv.premarket_high, "PM H", "1 3"); add("premarket_hl", iv.premarket_low, "PM L", "1 3"); }
+    add("prev_close", iv.prior_day_close ?? d?.prev_close, "Prev close", "4 4");
+  }
+  return out;
+}
+
+function chartOverlays(span) {
+  const p = chartPrefs();
+  return ["sma20", "sma50", "sma200", "ema9", "ema21", "vwap"]
+    .filter((k) => p[k] && applies(ITEM[k], span))
+    .map((k) => ({ key: k, label: ITEM[k].label, color: ITEM[k].color, width: k === "vwap" ? 1.6 : 1.3 }));
+}
 
 async function renderPriceChart(refetch) {
   document.querySelectorAll("#chartSpan button").forEach((b) => {
     b.classList.toggle("active", b.dataset.span === chartSpan);
     b.setAttribute("aria-selected", b.dataset.span === chartSpan);
   });
-  const t = state.dash?.technicals;
-  if (chartSpan === "120") {
+  const p = chartPrefs(), span = chartSpan, t = state.dash?.technicals;
+  let rows, d = null, xTicks, separators = [], shade = null, tipTitle;
+  if (span === "120") {
     if (!t) return;
+    rows = t.history;
     $("chartTitle").textContent = "SPY daily – last 120 sessions";
-    const series = [
-      { key: "close", label: "SPY close", color: "#efefef", width: 2 },
-      { key: "sma20", label: "SMA 20", color: "#338ced", width: 1.5 },
-      { key: "sma50", label: "SMA 50", color: "#e76624", width: 1.5 },
-      { key: "sma200", label: "SMA 200", color: "#9887ef", width: 1.5 },
-    ];
-    legend(series);
-    lineChart($("priceChart"), t.history, series);
-    return;
-  }
-  const span = chartSpan;
-  let d = intraCache[span];
-  if (!d || refetch) {
-    if (!d) $("priceChart").innerHTML = "<div class='muted small' style='padding:40px 0'>Loading…</div>";
-    try { d = intraCache[span] = await api(`/api/spy/intraday?span=${span}`); }
-    catch (e) { $("priceChart").innerHTML = `<div class='muted small'>Could not load the intraday chart: ${esc(e.message)}</div>`; return; }
-  }
-  if (span !== chartSpan) return;  // the user switched while this loaded
-  const rows = d.rows;
-  const zone = rows.length ? tzAbbr(rows[rows.length - 1].t) : tzAbbr();
-  $("chartTitle").textContent = span === "1d" ? `SPY intraday · ${d.title || ""} · 1-min · times in ${zone}`
-    : `SPY last 5 sessions · ${d.title || ""} · 5-min · times in ${zone}`;
-  if (!rows.length) {
-    legend([]);
-    $("priceChart").innerHTML = "<div class='muted small' style='padding:40px 0'>No intraday data available right now. It comes from Yahoo Finance 1-minute bars; try a Quick update.</div>";
-    return;
-  }
-  const last = rows[rows.length - 1].close, up = d.prev_close == null || last >= d.prev_close;
-  const series = [
-    { key: "close", label: "SPY", color: up ? "#0aac23" : "#e5484d", width: 1.8 },
-    { key: "vwap", label: span === "1d" ? "VWAP" : "VWAP (daily)", color: "#338ced", width: 1.3 },
-  ];
-  const ext = span === "1d" && rows.some((r) => r.ext)
-    ? `<span><i style="background:rgba(255,255,255,.25);height:8px;width:10px"></i>Pre-market / after-hours</span>` : "";
-  const refName = span === "1d" ? "Prev close" : "Close before the week";
-  legend(series, `<span><i style="background:none;height:0;border-top:1px dashed #999"></i>${refName}</span>${ext}`);
-  let xTicks, separators = [];
-  if (span === "1d") {
-    // Tick marks on whole hours of the chosen time zone: every 2 hours, every 4 on narrow screens.
-    const step = $("priceChart").clientWidth < 700 ? 4 : 2;
-    const off = rows.length ? tzOffsetMs(Date.parse(rows[0].t), prefs.timezone) : 0;
-    xTicks = (rs) => rs.map((r, i) => ({ i, r, min: Math.floor((Date.parse(r.t) + off) / 60000) % 1440 }))
-      .filter(({ min }) => min % 60 === 0 && (min / 60) % step === 0)
-      .map(({ i, r }) => ({ i, text: prefs.clock === "12h" ? fmtTime(r.t).replace(":00", "") : fmtTime(r.t) }));
+    xTicks = (rs) => rs.map((r, i) => ({ i, r })).filter(({ r, i }) => i > 0 && r.date.slice(5, 7) !== rs[i - 1].date.slice(5, 7))
+      .map(({ i, r }) => ({ i, text: new Date(r.date + "T12:00:00").toLocaleDateString("en-US", { month: "short" }) }));
+    tipTitle = (r) => new Date(r.date + "T12:00:00").toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric", year: "numeric" });
   } else {
-    rows.forEach((r, i) => { if (i && r.day !== rows[i - 1].day) separators.push(i); });
-    // VWAP restarts each day: break its line at day boundaries instead of drawing a jump.
-    const breaks = new Set(separators.map((i) => i - 1));
-    d = { ...d, rows: rows.map((r, i) => (breaks.has(i) ? { ...r, vwap: null } : r)) };
-    xTicks = (rs) => [0, ...separators].map((i, k, a) => {
-      const end = (a[k + 1] ?? rs.length) - 1;
-      return { i: Math.round((i + end) / 2), text: rs[i].day };
-    });
+    d = intraCache[span];
+    if (!d || refetch) {
+      if (!d) $("priceChart").innerHTML = "<div class='muted small' style='padding:40px 0'>Loading…</div>";
+      try { d = intraCache[span] = await api(`/api/spy/intraday?span=${span}`); }
+      catch (e) { $("priceChart").innerHTML = `<div class='muted small'>Could not load the intraday chart: ${esc(e.message)}</div>`; return; }
+    }
+    if (span !== chartSpan) return;  // the user switched while this loaded
+    rows = d.rows || [];
+    const zone = rows.length ? tzAbbr(rows[rows.length - 1].t) : tzAbbr();
+    $("chartTitle").textContent = `${span === "1d" ? `SPY intraday · ${d.title || ""}` : `SPY last 5 sessions · ${d.title || ""}`} · ${d.interval || ""} candles · times in ${zone}`;
+    if (!rows.length) {
+      $("priceLegend").innerHTML = "";
+      $("priceChart").innerHTML = "<div class='muted small' style='padding:40px 0'>No intraday data available right now. It comes from Yahoo Finance 1-minute bars; try a Quick update.</div>";
+      return;
+    }
+    if (span === "1d") {
+      const step = $("priceChart").clientWidth < 700 ? 4 : 2;
+      const off = tzOffsetMs(Date.parse(rows[0].t), prefs.timezone);
+      xTicks = (rs) => rs.map((r, i) => ({ i, r, min: Math.floor((Date.parse(r.t) + off) / 60000) % 1440 }))
+        .filter(({ min }) => min % 60 === 0 && (min / 60) % step === 0)
+        .map(({ i, r }) => ({ i, text: prefs.clock === "12h" ? fmtTime(r.t).replace(":00", "") : fmtTime(r.t) }));
+      if (p.ext_shading) shade = (r) => r.ext;
+      tipTitle = (r) => `${fmtTime(r.t, true)}${r.ext ? " · extended hours" : ""}`;
+    } else {
+      rows.forEach((r, i) => { if (i && r.day !== rows[i - 1].day) separators.push(i); });
+      // VWAP restarts each day: break its line at day boundaries.
+      const breaks = new Set(separators.map((i) => i - 1));
+      rows = rows.map((r, i) => (breaks.has(i) ? { ...r, vwap: null } : r));
+      xTicks = (rs) => [0, ...separators].map((i, k, a) => ({ i: Math.round((i + (a[k + 1] ?? rs.length) - 1) / 2), text: rs[i].day }));
+      tipTitle = (r) => `${r.day} ${fmtTime(r.t, true)}`;
+    }
   }
-  lineChart($("priceChart"), d.rows, series, {
-    xTicks, separators,
-    tipTitle: (r) => (span === "1d" ? fmtTime(r.t, true) : `${r.day} ${fmtTime(r.t, true)}`) + (r.ext ? " (extended hours)" : ""),
-    hlines: [{ value: d.prev_close, color: "#999", label: refName }],
-    shade: span === "1d" ? (r) => r.ext : null,
-  });
+  const overlays = chartOverlays(span);
+  const band = p.bbands ? { upper: "bb_upper", lower: "bb_lower", color: ITEM.bbands.color } : null;
+  const levels = keyLevels(span, d);
+  chartLegend(overlays, band, levels, span);
+  candleChart($("priceChart"), rows, { type: p.type, overlays, band, levels, volume: p.volume, shade, separators, xTicks, tipTitle });
 }
+
+/* Chart gear: a bubble with on/off switches for every indicator, saved with the other settings. */
+function chartSettingsHtml() {
+  const p = chartPrefs(), span = chartSpan;
+  const where = { "1d": "the 1 Day chart", intraday: "the 1 Day and 1 Week charts" };
+  return `
+    <div class="meta"><span>Saved · applies to all three chart ranges</span></div>
+    <h3 id="modalTitle">Chart settings</h3>
+    <div class="set-group"><h4>Chart</h4>
+      <label class="set-row"><span>Chart type</span>
+        <select data-chart="type"><option value="candles" ${p.type === "candles" ? "selected" : ""}>Candlesticks</option>
+          <option value="line" ${p.type === "line" ? "selected" : ""}>Line</option></select></label>
+    </div>
+    ${CHART_ITEMS.map((g) => `<div class="set-group"><h4>${esc(g.group)}</h4>${g.items.map((it) => `
+      <label class="set-row ${applies(it, span) ? "" : "dim"}"><span><span class="lbl"><i class="swatch" style="background:${it.color}"></i>${esc(it.label)}</span>
+        ${it.note || it.only ? `<small>${esc([it.note, it.only ? `Shown on ${where[it.only]}` : ""].filter(Boolean).join(" · "))}</small>` : ""}</span>
+        <input type="checkbox" data-chart="${esc(it.key)}" ${p[it.key] ? "checked" : ""}></label>`).join("")}</div>`).join("")}
+    <div class="set-status muted small" id="chartSetStatus" aria-live="polite">Changes save automatically. Tip: click a legend item to hide it.</div>`;
+}
+
+async function saveChartSetting(key, value, statusEl) {
+  const before = settingsData?.chart ? { ...settingsData.chart } : null;
+  if (settingsData) settingsData.chart = { ...chartPrefs(), [key]: value };  // redraw right away
+  renderPriceChart(false);
+  try {
+    settingsData = await api("/api/settings", { method: "PUT", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ chart: { [key]: value } }) });
+    if (statusEl) { statusEl.textContent = "Saved ✓"; statusEl.className = "set-status bull-text small"; }
+  } catch (e) {
+    if (settingsData && before) settingsData.chart = before;
+    renderPriceChart(false);
+    if (statusEl) { statusEl.textContent = `Couldn't save: ${e.message}`; statusEl.className = "set-status bear-text small"; }
+    else showError(`Couldn't save chart setting: ${e.message}`);
+  }
+}
+
+$("chartSettingsBtn").onclick = () => { $("modalBody").innerHTML = chartSettingsHtml(); showModal($("chartSettingsBtn")); };
+$("modalBody").addEventListener("change", (ev) => {
+  const el = ev.target.closest("[data-chart]");
+  if (!el) return;
+  saveChartSetting(el.dataset.chart, el.type === "checkbox" ? el.checked : el.value, $("chartSetStatus"));
+});
+$("priceLegend").addEventListener("click", (ev) => {
+  const el = ev.target.closest("[data-legend]");
+  if (el) saveChartSetting(el.dataset.legend, false, null);
+});
 
 document.querySelectorAll("#chartSpan button").forEach((b) => b.addEventListener("click", () => {
   chartSpan = b.dataset.span;

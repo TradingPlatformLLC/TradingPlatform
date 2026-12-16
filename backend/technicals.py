@@ -306,11 +306,12 @@ def analyze(df: pd.DataFrame, vix: pd.DataFrame | None = None) -> TechnicalRepor
     def r2(x):
         return None if x is None or (isinstance(x, float) and math.isnan(x)) else round(float(x), 2)
 
-    history = [
-        {"date": idx.strftime("%Y-%m-%d"), "close": r2(row["Close"]), "sma20": r2(row["SMA20"]),
-         "sma50": r2(row["SMA50"]), "sma200": r2(row["SMA200"])}
-        for idx, row in df.tail(120).iterrows()
-    ]
+    from .chart_data import to_rows, with_indicators
+
+    history = to_rows(with_indicators(df[["Open", "High", "Low", "Close", "Volume"]]).tail(120), "date",
+                      fmt=lambda ts: ts.strftime("%Y-%m-%d"))
+    for row in history:
+        row["close"] = row["c"]  # kept for older callers
 
     return TechnicalReport(
         price=round(price, 2),
@@ -325,6 +326,8 @@ def analyze(df: pd.DataFrame, vix: pd.DataFrame | None = None) -> TechnicalRepor
             "resistances": resistances[:4],
             "prior_day_high": round(prior_high, 2),
             "prior_day_low": round(prior_low, 2),
+            "session_high": round(float(last["High"]), 2),
+            "session_low": round(float(last["Low"]), 2),
             "floor_pivots": floor,
             "high_52w": round(high_52w, 2),
             "low_52w": round(low_52w, 2),

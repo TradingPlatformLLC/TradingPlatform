@@ -435,7 +435,7 @@ async def no_stale_frontend(request, call_next):
 async def index():
     # Version-stamp the CSS/JS links with the files' modification times as a second guard against caching.
     html = (FRONTEND_DIR / "index.html").read_text(encoding="utf-8")
-    for name in ("styles.css", "app.js"):
+    for name in ("styles.css", "candles.js", "app.js"):
         v = int((FRONTEND_DIR / name).stat().st_mtime)
         html = html.replace(f"/static/{name}", f"/static/{name}?v={v}")
     return HTMLResponse(html)

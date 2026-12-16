@@ -26,6 +26,21 @@ TIMEZONES = {
     "Pacific/Honolulu": "Hawaii Time (Honolulu)",
 }
 QUICK_CHOICES = (0, 5, 10, 15, 30, 60)
+# What the SPY charts show (chart gear menu). "type" is candles or line; the rest are on/off.
+CHART_DEFAULTS = {
+    "type": "candles",
+    "volume": True,
+    "sma20": True, "sma50": True, "sma200": True,
+    "ema9": False, "ema21": False,
+    "bbands": False,
+    "vwap": True,
+    "support_resistance": True,
+    "session_hl": True,
+    "prior_day_hl": True,
+    "premarket_hl": False,
+    "prev_close": True,
+    "ext_shading": True,
+}
 _HHMM = re.compile(r"^([01]?\d|2[0-3]):([0-5]\d)$")
 
 
@@ -39,12 +54,16 @@ def defaults() -> dict:
         "scan_on_start": settings.scan_on_start,
         "quick_update_minutes": int(settings.quick_update_minutes),
         "ai_thinking": settings.ollama_think in {"on", "true"},
+        "chart": dict(CHART_DEFAULTS),
     }
 
 
 def get() -> dict:
     saved = storage.load(KEY) or {}
-    return {**defaults(), **{k: v for k, v in saved.items() if k in defaults()}}
+    base = defaults()
+    out = {**base, **{k: v for k, v in saved.items() if k in base}}
+    out["chart"] = {**CHART_DEFAULTS, **{k: v for k, v in (saved.get("chart") or {}).items() if k in CHART_DEFAULTS}}
+    return out
 
 
 def _convert(hhmm: str, src: ZoneInfo, dst: ZoneInfo, on: date | None = None) -> str:
@@ -88,5 +107,18 @@ def update(changes: dict) -> dict:
         # Typed in the chosen time zone; kept in market (Eastern) time so it means the same moment
         # for the market even if the display time zone changes later.
         v["auto_scan_time_et"] = _convert(t, ZoneInfo(v["timezone"]), ET)
+    if "chart" in changes:
+        chart = changes["chart"]
+        if not isinstance(chart, dict):
+            raise ValueError("chart settings must be an object")
+        for k, val in chart.items():
+            if k not in CHART_DEFAULTS:
+                raise ValueError(f"unknown chart setting {k!r}")
+            if k == "type":
+                if val not in ("candles", "line"):
+                    raise ValueError("chart type must be candles or line")
+                v["chart"]["type"] = val
+            else:
+                v["chart"][k] = bool(val)
     storage.save(KEY, v)
     return public(v)
