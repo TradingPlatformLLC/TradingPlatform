@@ -70,7 +70,14 @@ def sample_ai_events() -> list[dict]:
             day += timedelta(days=1)
         return day.isoformat()
 
+    prev = today - timedelta(days=1)
+    while not is_trading_day(prev):
+        prev -= timedelta(days=1)
+
     return [
+        {"date": prev.isoformat(), "time_et": "8:30 AM ET", "title": "Retail Sales m/m", "category": "economy",
+         "importance": "high", "notes": "Forecast 0.3%, previous 0.1%", "forecast": "0.3%", "previous": "0.1%",
+         "actual": "0.6%", "source": "econ-feed"},
         {"date": d(0), "time_et": "10:00 AM ET", "title": "ISM Services PMI", "category": "economy",
          "importance": "medium", "notes": "Consensus 52.8", "source": "demo"},
         {"date": d(2), "time_et": "8:30 AM ET", "title": "CPI (Consumer Price Index)", "category": "inflation",

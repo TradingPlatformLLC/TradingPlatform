@@ -348,8 +348,16 @@ def snapshot(dash: dict, history: dict | None, page: str, asked: str = "", chart
 
     # --- calendar
     ev = dash.get("events_today") or []
-    out.append("\n## Calendar today: " + ("; ".join(f"{e.get('time_et') or 'TBD'} {e['title']} ({e['importance']})"
-                                                   for e in ev[:10]) or "no events"))
+    from .event_results import result_text
+
+    def ev_text(e):
+        res = result_text(e.get("result"))
+        return (f"{e.get('time_et') or 'TBD'} {e['title']} ({e['importance']})"
+                + (f" RESULT: {res}" if res else f", forecast {e['forecast']}" if e.get("forecast") else ""))
+    out.append("\n## Calendar today: " + ("; ".join(ev_text(e) for e in ev[:10]) or "no events"))
+    past = [e for e in dash.get("recent_results") or []]
+    if past:
+        out.append("Recent results (last 3 days): " + "; ".join(f"{e['date']} {ev_text(e)}" for e in past[:10]))
     up = dash.get("upcoming_high_impact") or []
     if up:
         out.append("Upcoming high-impact: " + "; ".join(f"{e['date']} {e.get('time_et') or ''} {e['title']}" for e in up))

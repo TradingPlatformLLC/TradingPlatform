@@ -19,6 +19,12 @@ def stubs(tmp_path, monkeypatch):
     monkeypatch.setattr(main, "spy_technicals", lambda force=False: {"score": 10})
     monkeypatch.setattr(main, "technical_summary", lambda t: "SPY")
     monkeypatch.setattr(main.calendar_service, "events_on", lambda d: [])
+    monkeypatch.setattr(main.calendar_service, "recent_events", lambda days=3: [])
+    refreshed = []
+
+    async def no_refresh():
+        refreshed.append(1)
+    monkeypatch.setattr(main, "run_calendar_job", no_refresh)
     saved = []
     monkeypatch.setattr(main, "save_scan_results", lambda brief, tech: saved.append(brief) or {})
     main.scan_state.update(running=False, status="idle")
@@ -71,3 +77,21 @@ def test_briefing_gets_all_three_charts_and_the_learned_mix():
     assert "### 1 Day chart" in text and "### 120 Sessions chart" in text and "### 1 Week" not in text
     assert "learned chart mix 1 Day +55 x 62%" in text   # 0DTE 50/20/30 over the two charts with a score
     assert "trades 0DTE" in text
+
+
+def test_every_full_scan_refreshes_the_calendar_and_looks_up_results(monkeypatch, stubs):
+    from backend import event_results
+
+    calls = []
+
+    async def fake_fill(events, now=None):
+        calls.append("fill")
+        return {"earnings": 1, "releases": 2}
+
+    async def fake_scan(context, progress=None):
+        await context
+        return {"generated_at": "2026-12-16T09:00:00-05:00", "categories": []}
+    monkeypatch.setattr(event_results, "fill_all", fake_fill)
+    monkeypatch.setattr(news_agent, "run_scan", fake_scan)
+    asyncio.run(main.run_scan_job())
+    assert calls == ["fill"] and main.scan_state["results_found"] == {"earnings": 1, "releases": 2}

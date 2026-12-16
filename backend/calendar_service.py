@@ -18,6 +18,7 @@ from zoneinfo import ZoneInfo
 from . import storage
 from .config import settings
 from .event_info import enrich
+from .event_results import attach
 from .market_calendar import computed_events
 
 log = logging.getLogger(__name__)
@@ -60,6 +61,8 @@ def parse_econ_feed(rows: list[dict]) -> list[dict]:
             "category": _econ_category(r.get("title", "")),
             "importance": "high" if r["impact"] == "High" else "medium",
             "notes": notes.capitalize(),
+            "forecast": (r.get("forecast") or "").strip(), "previous": (r.get("previous") or "").strip(),
+            "actual": (r.get("actual") or "").strip(),  # filled in by the feed after the release, when it has it
             "source": "econ-feed",
         })
     return out
@@ -133,6 +136,12 @@ async def refresh(days: int = 45) -> dict:
     # keep previously fetched economic events (the feed only covers the current week)
     week_dates = {e["date"] for e in econ}
     kept = [e for e in old if e.get("source") == "econ-feed" and e["date"] not in week_dates]
+    # Yahoo only lists upcoming earnings: keep the last two weeks' reports so their results can be shown.
+    today = datetime.now(ET).date()
+    recent = (today - timedelta(days=14)).isoformat()
+    new_titles = {e["title"] for e in earnings}
+    kept += [e for e in old if e.get("source") == "yfinance" and recent <= e["date"] < today.isoformat()
+             and e["title"] not in new_titles]
     payload = {"updated_at": datetime.now(ET).isoformat(), "fetched_events": kept + econ + earnings,
                "errors": errors}
     storage.save("calendar", payload)
@@ -159,7 +168,18 @@ def get_events(days: int = 45, start: date | None = None) -> list[dict]:
     else:
         source = (storage.load("calendar") or {}).get("fetched_events", [])
     fetched = [e for e in source if start.isoformat() <= e["date"] <= end.isoformat()]
-    return [enrich(e) for e in _dedupe(computed_events(start, end) + fetched)]
+    return attach([enrich(e) for e in _dedupe(computed_events(start, end) + fetched)])
+
+
+def recent_events(days: int = 3) -> list[dict]:
+    """Events from the last few days (for their results)."""
+    today = datetime.now(ET).date()
+    return [e for e in get_events(days, today - timedelta(days=days)) if e["date"] < today.isoformat()]
+
+
+def fetched_events() -> list[dict]:
+    """The events from the feeds (economic releases and earnings), as stored."""
+    return (storage.load("calendar") or {}).get("fetched_events", [])
 
 
 def events_on(d: date) -> list[dict]:
