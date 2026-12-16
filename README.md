@@ -82,6 +82,12 @@ A local model can't browse the web, so the app gathers the headlines itself (up 
    count for more. Days scanned before this update have no breakdown saved, so chart-part learning
    starts with new predictions.
 
+While a day is **waiting for the close**, Score History shows where it stands right now (marked
+"so far" / "not final"): SPY's move since the previous close, the actual score and error it would
+get, whether the call is on track, and exactly which weights the model would change, if SPY closed
+at the latest price. It updates with every quick update. Nothing is saved until the real grade
+after 4:15 PM ET, which uses the official close.
+
 The **Score History** tab shows prediction against reality, accuracy (overall, last 20 days, and
 first half versus second half), the current learned weights (news categories and SPY chart parts), a log of every adjustment with the
 reason, and every prediction (click one for its details). **Reset learning** puts the weights back
