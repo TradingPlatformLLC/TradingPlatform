@@ -1,0 +1,246 @@
+"""FastAPI app: JSON API for the dashboard plus the static frontend.
+
+Run:  uvicorn backend.main:app --reload   then open http://localhost:8000
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from contextlib import asynccontextmanager
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
+
+from fastapi import FastAPI, HTTPException
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+
+from . import calendar_service, scoring, storage
+from .config import FRONTEND_DIR, settings
+from .demo_data import sample_brief
+from .market_calendar import is_trading_day
+from .market_data import get_daily
+from .technicals import analyze
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+log = logging.getLogger("spy-desk")
+ET = ZoneInfo("America/New_York")
+
+scan_state: dict = {"running": False, "step": 0, "total": 0, "message": "", "error": None,
+                    "started_at": None, "finished_at": None}
+calendar_state: dict = {"running": False, "error": None}
+
+
+# ---------------------------------------------------------------- building blocks
+
+def spy_technicals() -> dict:
+    spy, src = get_daily(settings.ticker)
+    vix, _ = get_daily("^VIX")
+    report = analyze(spy, vix).to_dict()
+    report["data_source"] = src
+    return report
+
+
+def technical_summary(t: dict) -> str:
+    ind, lv = t["indicators"], t["levels"]
+    lines = [
+        f"SPY {t['price']} ({t['change_pct']:+.2f}% today). Trend: {t['trend']}. "
+        f"Technical score {t['score']} ({t['label']}).",
+        f"SMA20 {ind['sma20']}, SMA50 {ind['sma50']}, SMA200 {ind['sma200']}; RSI14 {ind['rsi14']}; "
+        f"MACD hist {ind['macd_hist']}; ATR14 {ind['atr14']}; VIX {ind['vix']}.",
+        f"Nearest supports: {[s['price'] for s in lv['supports'][:3]]}; "
+        f"nearest resistances: {[r['price'] for r in lv['resistances'][:3]]}; "
+        f"prior-day range {lv['prior_day_low']}-{lv['prior_day_high']}.",
+    ]
+    lines += [f"Signal: {s['text']}" for s in t["signals"]]
+    return "\n".join(lines)
+
+
+def today_et():
+    return datetime.now(ET).date()
+
+
+def latest_brief() -> dict | None:
+    if settings.demo_mode:
+        return sample_brief()
+    return storage.load("brief_latest")
+
+
+def build_dashboard() -> dict:
+    tech = spy_technicals()
+    brief = latest_brief()
+    today = today_et()
+    events_today = calendar_service.events_on(today)
+    upcoming = [e for e in calendar_service.get_events(14) if e["date"] > today.isoformat()
+                and e["importance"] == "high"][:8]
+    high_impact_today = any(e["importance"] == "high" for e in events_today)
+
+    news = scoring.news_composite(brief["categories"]) if brief else 0.0
+    overall = scoring.overall_score(news, tech["score"], settings.weight_news, settings.weight_technicals)
+    align = scoring.alignment(news, tech["score"])
+    stale = bool(brief) and brief["generated_at"][:10] != today.isoformat()
+
+    return {
+        "as_of": datetime.now(ET).isoformat(),
+        "market_open_today": is_trading_day(today),
+        "demo_mode": settings.demo_mode,
+        "model": settings.model,
+        "overall": {
+            "score": overall,
+            "label": scoring.label_for(overall),
+            "news_score": news,
+            "technical_score": tech["score"],
+            "weights": {"news": settings.weight_news, "technicals": settings.weight_technicals},
+            "alignment": align,
+        },
+        "bias": scoring.trade_bias(overall, align, tech.get("expected_move"), high_impact_today),
+        "brief": brief,
+        "brief_stale": stale,
+        "technicals": tech,
+        "events_today": events_today,
+        "upcoming_high_impact": upcoming,
+        "history": storage.load("score_history", []),
+        "scan": scan_state,
+    }
+
+
+# ---------------------------------------------------------------- scan job
+
+async def run_scan_job() -> None:
+    from .news_agent import run_scan
+
+    if scan_state["running"]:
+        return
+    scan_state.update(running=True, step=0, total=0, message="Starting scan", error=None,
+                      started_at=datetime.now(ET).isoformat(), finished_at=None)
+
+    def progress(step: int, total: int, message: str) -> None:
+        scan_state.update(step=step, total=total, message=message)
+
+    try:
+        if settings.demo_mode:
+            await asyncio.sleep(1)
+            brief = sample_brief()
+        else:
+            tech = await asyncio.to_thread(spy_technicals)
+            events = calendar_service.events_on(today_et())
+            brief = await run_scan(technical_summary(tech), events, progress)
+            storage.save("brief_latest", brief)
+            storage.save(f"brief_{today_et().isoformat()}", brief)
+            _record_history(brief, tech)
+        scan_state["message"] = "Scan complete"
+    except Exception as exc:
+        log.exception("scan failed")
+        scan_state["error"] = f"{type(exc).__name__}: {exc}"
+        scan_state["message"] = "Scan failed"
+    finally:
+        scan_state.update(running=False, finished_at=datetime.now(ET).isoformat())
+
+
+def _record_history(brief: dict, tech: dict) -> None:
+    news = scoring.news_composite(brief["categories"])
+    overall = scoring.overall_score(news, tech["score"], settings.weight_news, settings.weight_technicals)
+    hist = [h for h in storage.load("score_history", []) if h["date"] != today_et().isoformat()]
+    hist.append({"date": today_et().isoformat(), "overall": overall, "news": news,
+                 "technical": tech["score"], "spy_close": tech["price"]})
+    storage.save("score_history", hist[-120:])
+
+
+async def run_calendar_job() -> None:
+    if calendar_state["running"] or settings.demo_mode:
+        return
+    calendar_state.update(running=True, error=None)
+    try:
+        await calendar_service.refresh()
+    except Exception as exc:
+        log.exception("calendar refresh failed")
+        calendar_state["error"] = f"{type(exc).__name__}: {exc}"
+    finally:
+        calendar_state["running"] = False
+
+
+async def auto_scan_loop() -> None:
+    """Run the calendar refresh + news scan once each trading day at AUTO_SCAN_TIME (ET)."""
+    try:
+        hh, mm = (int(x) for x in settings.auto_scan_time.split(":"))
+    except ValueError:
+        log.warning("AUTO_SCAN_TIME %r is not HH:MM; auto scan disabled", settings.auto_scan_time)
+        return
+    last_run = None
+    while True:
+        now = datetime.now(ET)
+        if (is_trading_day(now.date()) and last_run != now.date()
+                and (now.hour, now.minute) >= (hh, mm) and now.hour < 16):
+            last_run = now.date()
+            log.info("auto scan starting")
+            await run_calendar_job()
+            await run_scan_job()
+        await asyncio.sleep(60)
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    task = asyncio.create_task(auto_scan_loop()) if settings.auto_scan_time and not settings.demo_mode else None
+    yield
+    if task:
+        task.cancel()
+
+
+# ---------------------------------------------------------------- routes
+
+app = FastAPI(title="SPY Options Desk", lifespan=lifespan)
+
+
+@app.get("/api/dashboard")
+async def dashboard():
+    return await asyncio.to_thread(build_dashboard)
+
+
+@app.get("/api/spy")
+async def spy():
+    return await asyncio.to_thread(spy_technicals)
+
+
+@app.post("/api/scan")
+async def start_scan():
+    if scan_state["running"]:
+        raise HTTPException(409, "a scan is already running")
+    asyncio.create_task(run_scan_job())
+    return {"started": True}
+
+
+@app.get("/api/scan")
+async def scan_status():
+    return scan_state
+
+
+@app.get("/api/calendar")
+async def calendar(days: int = 60):
+    days = max(1, min(days, 365))
+    cached = storage.load("calendar") or {}
+    start = today_et() - timedelta(days=35)  # include earlier dates of the visible month
+    return {"events": calendar_service.get_events(days + 35, start), "updated_at": cached.get("updated_at"),
+            "refresh": calendar_state, "demo_mode": settings.demo_mode}
+
+
+@app.post("/api/calendar/refresh")
+async def calendar_refresh():
+    if settings.demo_mode:
+        raise HTTPException(400, "calendar agent is disabled in demo mode")
+    if calendar_state["running"]:
+        raise HTTPException(409, "calendar refresh already running")
+    asyncio.create_task(run_calendar_job())
+    return {"started": True}
+
+
+@app.get("/api/history")
+async def history():
+    return storage.load("score_history", [])
+
+
+app.mount("/static", StaticFiles(directory=FRONTEND_DIR), name="static")
+
+
+@app.get("/")
+async def index():
+    return FileResponse(FRONTEND_DIR / "index.html")
