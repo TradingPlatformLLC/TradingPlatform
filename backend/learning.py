@@ -20,7 +20,9 @@ How it works
 from __future__ import annotations
 
 import copy
+import functools
 import math
+import threading
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -61,6 +63,52 @@ MIX_START = {"0dte": {"1d": 0.5, "5d": 0.2, "120": 0.3}, "1-2dte": {"1d": 0.4, "
 STYLE_NAMES = {"0dte": "0DTE", "1-2dte": "1–2 DTE", "weekly": "weekly"}
 MIX_LEARNING_RATE = 0.15
 MIX_MIN, MIX_MAX = 0.05, 0.9
+
+
+# ---------------------------------------------------------------- the saved predictions
+# Scans, quick updates, grading and deleting all change the same file. They take turns (PRED_LOCK),
+# and a deleted day is remembered (DELETED_KEY), so no copy loaded before the delete can bring it back.
+
+PRED_LOCK = threading.RLock()
+DELETED_KEY = "deleted_predictions"
+
+
+def _one_at_a_time(fn):
+    @functools.wraps(fn)
+    def wrapper(*args, **kwargs):
+        with PRED_LOCK:
+            return fn(*args, **kwargs)
+    return wrapper
+
+
+def _when(ts: str | None) -> datetime | None:
+    try:
+        return datetime.fromisoformat(ts) if ts else None
+    except ValueError:
+        return None
+
+
+def _not_deleted(preds: list[dict]) -> list[dict]:
+    """Drop any prediction for a deleted day that was made before it was deleted (a new scan on that
+    day, made afterwards, is kept)."""
+    deleted = storage.load(DELETED_KEY, {}) or {}
+    if not deleted:
+        return preds
+    out = []
+    for p in preds:
+        gone, made = _when(deleted.get(p["target_date"])), _when(p.get("scanned_at"))
+        if gone and (made is None or made <= gone):
+            continue
+        out.append(p)
+    return out
+
+
+def load_preds() -> list[dict]:
+    return _not_deleted(storage.load(PRED_KEY, []))
+
+
+def save_preds(preds: list[dict]) -> None:
+    storage.save(PRED_KEY, _not_deleted(preds))
 
 
 # ---------------------------------------------------------------- model
@@ -202,7 +250,7 @@ def made_on_target_day(p: dict) -> bool:
 def saved_prediction(now: datetime | None = None) -> dict | None:
     """The prediction Score History holds for today (None on days the market is closed)."""
     day = (now or datetime.now(ET)).astimezone(ET).date().isoformat()
-    return next((p for p in storage.load(PRED_KEY, []) if p["target_date"] == day), None)
+    return next((p for p in load_preds() if p["target_date"] == day), None)
 
 
 def prediction_blocked(now: datetime) -> str | None:
@@ -226,6 +274,7 @@ def drop_stand_ins(preds: list[dict]) -> list[dict]:
     return [p for p in preds if p.get("outcome") or made_on_target_day(p)]
 
 
+@_one_at_a_time
 def record_prediction(brief: dict, tech: dict, model: dict, now: datetime | None = None) -> dict:
     now = now or datetime.now(ET)
     blocked = prediction_blocked(now)
@@ -234,7 +283,7 @@ def record_prediction(brief: dict, tech: dict, model: dict, now: datetime | None
     rec = make_prediction(brief, tech, model, now)
     if rec["target_date"] != now.astimezone(ET).date().isoformat():
         return {"saved": False, "reason": "the scan's date doesn't match the day it would predict"}
-    preds = drop_stand_ins(storage.load(PRED_KEY, []))
+    preds = drop_stand_ins(load_preds())
     existing = next((p for p in preds if p["target_date"] == rec["target_date"]), None)
     # One prediction per trading day: the first full scan made ON that day, before the close. Later
     # scans that day (and quick updates) only refresh the screen, so the history grades what you saw
@@ -242,12 +291,12 @@ def record_prediction(brief: dict, tech: dict, model: dict, now: datetime | None
     if existing:
         filled = [] if existing.get("outcome") else _fill_missing_frames(existing, rec)
         if filled:
-            storage.save(PRED_KEY, preds)
+            save_preds(preds)
         return {**existing, "kept": True, "filled": filled}
     preds = [p for p in preds if p is not existing]
     preds.append(rec)
     preds.sort(key=lambda p: p["target_date"])
-    storage.save(PRED_KEY, preds[-500:])
+    save_preds(preds[-500:])
     return rec
 
 
@@ -630,12 +679,13 @@ def learn(rec: dict, model: dict) -> list[dict]:
     return changes
 
 
+@_one_at_a_time
 def update(spy: pd.DataFrame, data_is_real: bool, now: datetime | None = None) -> int:
     """Grade every finished prediction and learn from each new one, oldest first. Returns how many."""
     if not data_is_real:
         return 0  # never grade against sample data
     now = now or datetime.now(ET)
-    stored = storage.load(PRED_KEY, [])
+    stored = load_preds()
     preds = drop_stand_ins(stored)
     # Chart grades (including the 1-week ones that finish days after the day itself was graded).
     charts_changed = len(preds) != len(stored)
@@ -645,7 +695,7 @@ def update(spy: pd.DataFrame, data_is_real: bool, now: datetime | None = None) -
     pending = [p for p in preds if not p["outcome"] and _day_complete(p["target_date"], now)]
     if not pending:
         if charts_changed:
-            storage.save(PRED_KEY, preds)
+            save_preds(preds)
         return 0
     model = load_model()
     n = 0
@@ -661,7 +711,7 @@ def update(spy: pd.DataFrame, data_is_real: bool, now: datetime | None = None) -
     if n:
         storage.save(MODEL_KEY, model)
     if n or charts_changed:
-        storage.save(PRED_KEY, preds)
+        save_preds(preds)
     return n
 
 
@@ -687,19 +737,38 @@ def rebuild_model(preds: list[dict]) -> dict:
     return model
 
 
-def delete_prediction(target_date: str) -> dict:
-    """Remove one day's prediction. If it had already been graded and learned from, the learning is
-    rebuilt without it, so the weights are as if that day never happened."""
-    preds = storage.load(PRED_KEY, [])
+@_one_at_a_time
+def delete_prediction(target_date: str, now: datetime | None = None) -> dict:
+    """Remove one day's prediction everywhere: the history (and the table, chart and stats built from
+    it) and the learning log. If it had already been graded and learned from, the learned weights are
+    rebuilt without it, as if that day never happened."""
+    preds = load_preds()
     gone = [p for p in preds if p["target_date"] == target_date]
     if not gone:
         raise KeyError(target_date)
+    deleted = storage.load(DELETED_KEY, {}) or {}
+    deleted[target_date] = (now or datetime.now(ET)).isoformat()
+    storage.save(DELETED_KEY, deleted)
     keep = [p for p in preds if p["target_date"] != target_date]
-    storage.save(PRED_KEY, keep)
+    save_preds(keep)
     relearned = any(p.get("learned") and p.get("outcome") for p in gone)
+    model, warning = None, None
     if relearned:
-        storage.save(MODEL_KEY, rebuild_model(keep))
-    return {"deleted": target_date, "relearned": relearned}
+        try:
+            model = rebuild_model(keep)
+        except Exception as exc:  # the day is still deleted; the weights just aren't rebuilt
+            import logging
+
+            logging.getLogger(__name__).exception("rebuilding the learning after deleting %s failed", target_date)
+            warning = f"the prediction was deleted, but the learning couldn't be rebuilt ({type(exc).__name__})"
+            relearned = False
+    model = model or load_model()
+    model["log"] = [e for e in model.get("log", []) if e.get("target_date") != target_date]
+    storage.save(MODEL_KEY, model)
+    out = {"deleted": target_date, "relearned": relearned}
+    if warning:
+        out["warning"] = warning
+    return out
 
 
 # ---------------------------------------------------------------- reporting
@@ -792,13 +861,14 @@ def input_stats(preds: list[dict]) -> list[dict]:
     return sorted(out, key=lambda x: order.get(x["group"], 9))
 
 
+@_one_at_a_time
 def log_later_news(watch: dict | None, now: datetime | None = None) -> int:
     """Keep the headlines a quick update finds after today's prediction was made, marked as known
     before the open or out during the session. They're news the prediction couldn't have seen."""
     if not watch:
         return 0
     now = now or datetime.now(ET)
-    preds = storage.load(PRED_KEY, [])
+    preds = load_preds()
     rec = next((p for p in preds if p["target_date"] == now.date().isoformat() and not p.get("outcome")), None)
     if not rec:
         return 0
@@ -824,7 +894,7 @@ def log_later_news(watch: dict | None, now: datetime | None = None) -> int:
     if added:
         later.sort(key=lambda x: x["published"])
         rec["later_news"] = later[-60:]
-        storage.save(PRED_KEY, preds)
+        save_preds(preds)
     return added
 
 
@@ -879,7 +949,7 @@ def history_payload() -> dict:
         preds = preds + [_demo_today(model)]
         spy, quote = demo_spy()
     else:
-        preds, model = storage.load(PRED_KEY, []), load_model()
+        preds, model = load_preds(), load_model()
         spy, quote = None, None
         if any(not p["outcome"] for p in preds):
             from .market_data import get_daily, latest_quote

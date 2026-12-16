@@ -74,3 +74,17 @@ def test_trade_style_defaults_to_1_2_dte_and_is_validated():
     assert user_settings.get()["trade_style"] == "weekly"
     with pytest.raises(ValueError):
         user_settings.update({"trade_style": "monthly"})
+
+
+def test_delete_api_removes_the_day_from_the_history():
+    from backend import learning
+    from backend.categories import CATEGORIES
+
+    cats = [{"key": c.key, "score": 10, "confidence": 0.5, "headline": ""} for c in CATEGORIES]
+    learning.record_prediction({"categories": cats}, {"score": 0.0, "price": 600.0, "indicators": {}},
+                               learning.load_model(), now=datetime(2026, 12, 16, 8, 45, tzinfo=ET))
+    client = TestClient(main.app)
+    r = client.delete("/api/history/2026-12-16")
+    assert r.status_code == 200 and r.headers["cache-control"] == "no-store"
+    assert client.delete("/api/history/2026-12-16").status_code == 404
+    assert learning.load_preds() == []

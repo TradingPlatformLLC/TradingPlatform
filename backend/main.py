@@ -469,6 +469,15 @@ async def lifespan(_: FastAPI):
 app = FastAPI(title="SPY Options Desk", lifespan=lifespan)
 
 
+@app.middleware("http")
+async def no_cache(request, call_next):
+    """The browser must never show an old copy of the data (e.g. a prediction that was just deleted)."""
+    response = await call_next(request)
+    if request.url.path.startswith("/api/"):
+        response.headers["Cache-Control"] = "no-store"
+    return response
+
+
 @app.get("/api/dashboard")
 async def dashboard():
     return await asyncio.to_thread(build_dashboard)

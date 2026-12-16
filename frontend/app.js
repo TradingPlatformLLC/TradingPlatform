@@ -50,7 +50,7 @@ function localizeEt(text, dayIso) {  // "8:30 AM ET" -> "7:30 AM CST" (or whatev
   });
 }
 async function api(path, opts) {
-  const r = await fetch(path, opts);
+  const r = await fetch(path, { cache: "no-store", ...opts });  // always the program's latest data
   if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || r.statusText);
   return r.json();
 }
@@ -1234,7 +1234,7 @@ function openPrediction(p, anchor) {
     ${p.adjustments ? `<h4>What the model learned</h4>${p.adjustments.length
       ? `<ul>${p.adjustments.map((a) => `<li>${esc(a.text)}</li>`).join("")}</ul>` : `<p class="muted">No meaningful changes.</p>`}` : ""}
     ${state.hist?.demo ? "" : `<div class="pred-delete"><button type="button" class="btn danger-btn" data-delete-pred="${esc(p.target_date)}">Delete this prediction</button>
-      <span class="muted small">${o ? "It has been graded, so the learning will be rebuilt without it." : "Not graded yet, so the learning isn't affected."}</span></div>`}
+      <span class="muted small" id="deleteMsg">${o ? "It has been graded, so the learning will be rebuilt without it." : "Not graded yet, so the learning isn't affected."}</span></div>`}
     <div class="bubble-ask"><button type="button" class="ask-btn" data-ask="${esc(`Explain the prediction for ${p.target_date}: why was it ${signed(p.overall)}${o ? `, and why was it ${o.direction_hit ? "right" : "wrong"}` : ""}?`)}">Ask AI about this day</button></div>`;
   showModal(anchor);
 }
@@ -1259,12 +1259,25 @@ $("modalBody").addEventListener("click", async (ev) => {
   const when = new Date(day + "T12:00:00").toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric" });
   if (!confirm(`Delete the prediction for ${when}?${p?.outcome ? " It was already graded, so the learned weights will be rebuilt as if that day never happened." : ""} This can't be undone.`)) return;
   b.disabled = true;
+  const msg = $("deleteMsg");
+  if (msg) { msg.textContent = "Deleting…"; msg.className = "muted small"; }
   try {
-    await api(`/api/history/${encodeURIComponent(day)}`, { method: "DELETE" });
+    const out = await api(`/api/history/${encodeURIComponent(day)}`, { method: "DELETE" });
+    // Take it off every part of the page right away, then reload everything from the program.
+    predRegistry.delete(day);
+    if (state.hist) {
+      state.hist.predictions = state.hist.predictions.filter((x) => x.target_date !== day);
+      renderHistoryTab(state.hist);
+    }
     closeModal();
-    loadHistory();
+    if (out.warning) showError(out.warning);
+    await loadHistory();
     loadDashboard();
-  } catch (e) { b.disabled = false; showError(e.message); }
+  } catch (e) {
+    b.disabled = false;
+    if (msg) { msg.textContent = `Couldn't delete it: ${e.message}`; msg.className = "bear-text small"; }
+    else showError(e.message);
+  }
 });
 $("learnReset").onclick = async () => {
   if (!confirm("Reset all learned weights back to 1.00 and the default news/technicals blend? Your prediction history is kept.")) return;
