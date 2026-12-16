@@ -150,7 +150,7 @@ function renderDashboard(d) {
   $("newsLabel").textContent = labelFor(o.news_score);
   $("briefAge").textContent = d.brief
     ? `Scanned ${fmtDateTime(d.brief.generated_at)}${d.brief_stale ? " · STALE – run a new scan" : ""}`
-    : "No scan yet – click “Run morning scan”";
+    : "No scan yet – click “Run full scan”";
   setScore($("techScore"), o.technical_score);
   $("techLabel").textContent = view.techLabel;
   $("techTitle0").textContent = `SPY technicals · ${FRAME_INFO[view.span].name}`;
@@ -172,7 +172,7 @@ function renderDashboard(d) {
 
   const br = d.brief;
   const brDay = br ? dayIn(MARKET_TZ, br.generated_at) : null;
-  $("summary").innerHTML = br ? md(localizeEt(br.summary, brDay)) : "<p class='muted'>Run the morning scan to collect today's news and have your local Ollama model score it and write a briefing.</p>";
+  $("summary").innerHTML = br ? md(localizeEt(br.summary, brDay)) : "<p class='muted'>Run a full scan to collect today's news and have your local Ollama model score it and write a briefing.</p>";
   list($("takeaways"), br?.key_takeaways, brDay);
   list($("watchToday"), br?.watch_today, brDay);
   list($("risks"), br?.risks, brDay);
@@ -1100,7 +1100,7 @@ function renderHistoryTab(h) {
         <td>${o ? `<strong class="${tone(o.actual_score)}-text">${signed(o.actual_score)}</strong> <span class="muted small">${esc(o.actual_label)}</span>` : ""}</td>
         <td>${o ? signed(o.error) : ""}</td>
         <td>${o ? `<span class="hit ${o.direction_hit ? "yes" : "no"}">${o.direction_hit ? "✓ right" : "✗ wrong"}</span>` : ""}</td></tr>`;
-    }).join("") || `<tr><td colspan="7" class="muted">No predictions yet – run a morning scan.</td></tr>`)
+    }).join("") || `<tr><td colspan="7" class="muted">No predictions yet – run a full scan during pre-market or the trading session.</td></tr>`)
     + (h.predictions.length > 60 && !state.showAllPreds
       ? `<tr><td colspan="7"><button class="btn" id="showAllPreds">Show all ${h.predictions.length} days</button></td></tr>` : "");
   if ($("showAllPreds")) $("showAllPreds").onclick = () => { state.showAllPreds = true; renderHistoryTab(state.hist); };
@@ -1307,7 +1307,7 @@ function renderScan(s) {
   lastScanState = s;
   const bar = $("scanBar");
   $("scanBtn").disabled = s.running;
-  $("scanBtn").textContent = s.running ? "Scanning…" : "Run morning scan";
+  $("scanBtn").textContent = s.running ? "Scanning…" : "Run full scan";
   bar.classList.toggle("done", !s.running && s.status === "done");
   bar.classList.toggle("failed", !s.running && s.status === "failed");
   $("scanClose").hidden = s.running;

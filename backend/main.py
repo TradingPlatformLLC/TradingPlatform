@@ -414,7 +414,7 @@ async def startup_tasks() -> None:
             now = datetime.now(ET).isoformat()
             scan_state.update(status="skipped", trigger="start-up", started_at=now, finished_at=now,
                               message=f"Start-up: the last full scan was {age} min ago, so only a quick update "
-                                      "ran. Click “Run morning scan” for a new full scan.")
+                                      "ran. Click “Run full scan” for a new full scan.")
             await run_quick_update()
         else:
             log.info("start-up: running a full scan")

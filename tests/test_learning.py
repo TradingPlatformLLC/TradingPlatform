@@ -99,7 +99,7 @@ def test_first_scan_of_the_day_is_the_one_kept():
 
 def test_scans_after_the_close_or_on_closed_days_save_no_prediction():
     evening = record_at("2026-12-15T19:00:00", geopolitics=-60)   # after Tuesday's close
-    assert evening["saved"] is False and "closed for today" in evening["reason"]
+    assert evening["saved"] is False and "closed at 4:00 PM" in evening["reason"]
     at_close = record_at("2026-12-15T16:00:00", geopolitics=-60)
     assert at_close["saved"] is False
     saturday = record_at("2026-12-19T09:00:00", geopolitics=-60)
@@ -486,3 +486,22 @@ def test_a_new_scan_after_deleting_today_is_saved():
     assert learning.load_preds() == []
     record_at("2026-12-16T09:15:00", geopolitics=20)  # made after the delete: a fresh prediction
     assert [p["categories"][0]["score"] for p in learning.load_preds()] == [20]
+
+
+
+def test_predictions_are_saved_only_in_pre_market_or_the_session():
+    overnight = record_at("2026-12-15T03:59:00", geopolitics=-60)
+    assert overnight["saved"] is False and "overnight" in overnight["reason"]
+    assert record_at("2026-12-15T04:00:00", geopolitics=-60)["target_date"] == "2026-12-15"   # pre-market opens
+
+
+def test_half_days_close_at_1_pm():
+    from datetime import date
+
+    from backend.market_calendar import early_close, market_close
+    assert early_close(date(2026, 11, 27)) and early_close(date(2026, 12, 24)) and early_close(date(2025, 7, 3))
+    assert not early_close(date(2026, 12, 23)) and not early_close(date(2026, 7, 3))   # July 3 2026 is a holiday
+    assert market_close(date(2026, 12, 24)) == (13, 0)
+    assert record_at("2026-12-24T12:59:00")["target_date"] == "2026-12-24"
+    late = learning.prediction_blocked(datetime(2026, 12, 24, 13, 0, tzinfo=ET))
+    assert late and "1:00 PM" in late

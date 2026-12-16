@@ -30,7 +30,7 @@ CHAT_MAX_TOKENS = 4096
 HOW_SCORES_WORK = f"""HOW THE APP'S NUMBERS ARE MADE (use this to explain; never contradict it)
 
 1. News category scores (-100..+100, plus a 0-1 confidence): written by YOU, the local model, during the
-   last full "morning scan". For each category you read the collected headlines and scored them with this
+   last "full scan" (the "Run full scan" button). For each category you read the collected headlines and scored them with this
    rubric. The saved headline, rationale and key events below are your own reasoning from that scan.
 {SCORING_RUBRIC}
 
