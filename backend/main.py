@@ -20,7 +20,7 @@ from . import calendar_service, chat, learning, news_watch, scoring, storage, us
 from .config import FRONTEND_DIR, settings
 from .demo_data import sample_brief, sample_news_watch
 from .market_calendar import is_trading_day
-from .market_data import get_daily, get_daily_now, intraday_chart, latest_quote
+from .market_data import frame_technicals, get_daily, get_daily_now, intraday_chart, latest_quote
 from .technicals import analyze, label_for
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -47,6 +47,15 @@ def spy_technicals(force: bool = False) -> dict:
     report["data_source"] = src
     report["provisional"] = provisional
     report["computed_at"] = datetime.now(ET).isoformat()
+    # The same five parts scored on the 1-day (5-minute) and 1-week (15-minute) charts' bars. These are
+    # shown and saved with each prediction; the overall score and the learning use the daily score.
+    report["frames"] = {}
+    for span in ("1d", "5d"):
+        try:
+            report["frames"][span] = frame_technicals(settings.ticker, span, vix if src != "demo" or settings.demo_mode else None)
+        except Exception:
+            log.exception("technical score for the %s chart failed", span)
+            report["frames"][span] = None
     report["quote"] = latest_quote(settings.ticker) if src != "demo" else None
     return report
 
@@ -125,6 +134,7 @@ def saved_prediction_summary() -> dict | None:
         return None
     return {"target_date": p["target_date"], "scanned_at": p["scanned_at"], "overall": p["overall"],
             "tech_score": p["tech_score"], "news_score": p["news_score"],
+            "frames": {span: f["score"] for span, f in (p.get("tech_frames") or {}).items()},
             "first_of_day": learning.made_on_target_day(p), "graded": bool(p.get("outcome"))}
 
 
@@ -458,7 +468,8 @@ async def ask(body: dict):
         hist = None
     messages = [m for m in messages if isinstance(m, dict)]
     asked = " ".join(str(m.get("content", "")) for m in messages[-6:] if m.get("role") == "user")
-    convo = chat.build_messages(chat.snapshot(dash, hist, page, asked), messages)
+    chart = body.get("chart") if body.get("chart") in chat.CHARTS else None
+    convo = chat.build_messages(chat.snapshot(dash, hist, page, asked, chart), messages)
 
     async def events():
         async for ev in chat.stream_answer(convo):

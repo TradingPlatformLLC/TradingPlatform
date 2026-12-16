@@ -376,3 +376,12 @@ table.kv td:last-child { text-align: right; }
 .live-grade { margin-bottom: 16px; border-color: rgba(251, 179, 21, .35); }
 .live-grade p { margin: 4px 0 6px; }
 .live-grade .card-title .live-tag { text-transform: uppercase; }
+.frame-pick { display: flex; gap: 6px; flex-wrap: wrap; margin: 2px 0 8px; }
+.frame-chip { background: var(--surface-2); border: 1px solid var(--border); color: var(--text-secondary); border-radius: 999px;
+  padding: 3px 10px; font: inherit; font-size: 12px; cursor: pointer; }
+.frame-chip strong { margin-left: 3px; }
+.frame-chip:hover { border-color: #444; color: var(--text-primary); }
+.frame-chip.active { border-color: var(--accent); color: var(--text-primary); background: rgba(51, 140, 237, .12); }
+.frame-tabs { display: flex; gap: 6px; margin: 6px 0 8px; flex-wrap: wrap; }
+.tf-scores { white-space: nowrap; font-size: 12.5px; }
+.tf-scores span + span::before { content: " · "; color: var(--text-secondary); }

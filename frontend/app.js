@@ -553,60 +553,102 @@ document.querySelectorAll("#chartSpan button").forEach((b) => b.addEventListener
   chartSpan = b.dataset.span;
   localStorage.setItem("spyChartSpan", chartSpan);
   renderPriceChart(!intraCache[chartSpan]);
+  if (state.dash) renderTechPanel(state.dash.technicals);
 }));
 
-function techNoteHtml(t, saved) {  // when this breakdown was worked out, and what Score History keeps
+/* The technical breakdown follows the chart: 1 Day scores the 5-minute bars, 1 Week the 15-minute bars,
+   120 Sessions the daily bars (the one the overall day score and the learning use). */
+const FRAME_INFO = {
+  "1d": { name: "1 Day", bars: "5-minute bars", prior: "Prior-day", ext: "Session" },
+  "5d": { name: "1 Week", bars: "15-minute bars", prior: "Prior-week", ext: "5-day" },
+  "120": { name: "120 Sessions", bars: "daily bars", prior: "Prior-day", ext: "52-week" },
+};
+const frameOf = (t, span) => (span === "120" ? t : t.frames?.[span] || null);
+
+function techNoteHtml(t, f, span, saved) {  // when this breakdown was worked out, and what Score History keeps
   const parts = [];
-  if (t.computed_at) parts.push(`Live · updated ${esc(fmtTime(t.computed_at))}${t.provisional ? ` using the pre-market price ${fmt(t.provisional.price, 2)} (as of ${esc(fmtTime(t.provisional.time))}) as today's bar` : ""}.`);
-  if (saved) {
+  if (span === "120") {
+    if (t.computed_at) parts.push(`Live · updated ${esc(fmtTime(t.computed_at))}${t.provisional ? ` using the pre-market price ${fmt(t.provisional.price, 2)} (as of ${esc(fmtTime(t.provisional.time))}) as today's bar` : ""}. This is the score the overall day score and the learning use.`);
+  } else {
+    parts.push(`Live · scored on the ${FRAME_INFO[span].name} chart's ${FRAME_INFO[span].bars}, latest bar ${esc(fmtTime(f.as_of))}. Plain weights – the learned weights come from the daily score.`);
+  }
+  const savedScore = saved && (span === "120" ? saved.tech_score : saved.frames?.[span]);
+  if (saved && savedScore != null) {
     const day = dayIn(MARKET_TZ, saved.scanned_at) === saved.target_date ? "today's first scan" : "the latest scan";
-    parts.push(`Score History saved ${signed(saved.tech_score)} from ${day} at ${esc(fmtTime(saved.scanned_at))}${saved.first_of_day ? " – quick updates and later scans don't change it" : " – the first scan on the day will replace it"}.`);
+    parts.push(`Score History saved ${signed(savedScore)} for this chart from ${day} at ${esc(fmtTime(saved.scanned_at))}${saved.first_of_day ? " – quick updates and later scans don't change it" : " – the first scan on the day will replace it"}.`);
   }
   return parts.join(" ");
 }
+
+function renderTechPanel(t) {
+  const span = chartSpan, info = FRAME_INFO[span], f = frameOf(t, span);
+  $("techTitle").textContent = `Technical score breakdown · ${info.name}`;
+  $("framePick").innerHTML = ["1d", "5d", "120"].map((s) => {
+    const x = frameOf(t, s);
+    return `<button type="button" class="frame-chip${s === span ? " active" : ""}" data-frame="${s}" title="Show the ${FRAME_INFO[s].name} chart and its breakdown">
+      ${FRAME_INFO[s].name} <strong class="${x ? tone(x.score) : "muted"}-text">${x ? signed(x.score) : "–"}</strong></button>`;
+  }).join("");
+  ["signalsTitle", "levelsTitle", "indicatorsTitle"].forEach((id) => {
+    $(id).textContent = `${{ signalsTitle: "Signals", levelsTitle: "Key levels", indicatorsTitle: "Indicators" }[id]} · ${info.name}`;
+  });
+  if (!f) {
+    setScore($("techScore2"), 0); $("techScore2").textContent = "–";
+    $("trendText").textContent = "";
+    $("techNote").textContent = `Not enough ${info.bars} yet to score this chart – it fills in once SPY's intraday data has downloaded.`;
+    ["components", "signals", "levels", "indicators"].forEach((id) => { $(id).innerHTML = ""; });
+    return;
+  }
+  setScore($("techScore2"), f.score);
+  const learnedNote = span === "120" && t.score_raw != null && Math.round(t.score_raw) !== Math.round(t.score)
+    ? ` · ${signed(t.score_raw)} before learned weights` : "";
+  $("trendText").textContent = `${f.label} · ${f.trend}${learnedNote}`;
+  $("techNote").innerHTML = techNoteHtml(t, f, span, state.dash?.saved_prediction);
+  const on = span === "120" ? "" : ` on the ${info.name} chart`;
+  $("components").innerHTML = f.components.map((c) => `
+    <div class="comp"><div class="comp-head"><span>${esc(c.name)} <span class="muted small">(${Math.round(c.weight * 100)}%)</span>
+      ${span === "120" && c.learned != null && Math.abs(c.learned - 1) >= 0.02 ? `<span class="learned-chip" title="Learned from the score history: this part's ${c.score > 0 ? "bullish" : "bearish"} readings count ×${fmt(c.learned, 2)}">learned ×${fmt(c.learned, 2)}</span>` : ""}</span>
+      <strong class="${tone(c.score)}-text">${signed(c.score)}</strong></div>
+      <div class="div-bar"><div class="mid"></div><div class="fill ${c.score >= 0 ? "pos" : "neg"}" style="width:${Math.abs(c.score) / 2}%"></div></div>
+      <div class="comp-detail">${esc(c.detail)}</div>
+      <div class="comp-actions">
+        ${c.reasons?.length ? `<details class="comp-why"><summary>How it got ${signed(c.score)}</summary><ul>${c.reasons.map((r) => `<li>${esc(r)}</li>`).join("")}</ul></details>` : ""}
+        <button type="button" class="ask-btn" data-ask="${esc(`Why is ${c.name} at ${signed(c.score)}${on}?`)}" title="Ask the AI to explain this score">Ask AI why</button>
+      </div></div>`).join("");
+
+  $("signals").innerHTML = f.signals.map((s) =>
+    `<li class="${esc(s.tone)}"><span class="tag ${s.tone === "bullish" ? "bull-text" : s.tone === "bearish" ? "bear-text" : "muted"}">${esc(s.tone)}</span>${esc(s.text)}</li>`).join("")
+    || "<li class='muted'>No notable signals on this chart.</li>";
+
+  const L = f.levels, fp = L.floor_pivots;
+  const rows = [
+    ...L.resistances.slice(0, 3).reverse().map((r) => [`Resistance (${r.touches}×)`, r.price]),
+    ["Price", f.price],
+    ...L.supports.slice(0, 3).map((s) => [`Support (${s.touches}×)`, s.price]),
+    [`${info.prior} high / low`, `${fmt(L.prior_day_high, 2)} / ${fmt(L.prior_day_low, 2)}`],
+    ["Pivot · R1 · S1", `${fmt(fp.pivot, 2)} · ${fmt(fp.r1, 2)} · ${fmt(fp.s1, 2)}`],
+    [`${info.ext} high / low`, `${fmt(L.high_52w, 2)} / ${fmt(L.low_52w, 2)}`],
+  ];
+  $("levels").innerHTML = rows.map(([k, v]) => `<tr><td>${esc(k)}</td><td>${typeof v === "number" ? fmt(v, 2) : esc(v)}</td></tr>`).join("");
+  const I = f.indicators;
+  const per = span === "120" ? "" : ` <span class="muted small">(${esc(info.bars)})</span>`;
+  const ind = [["RSI (14)", fmt(I.rsi14)], ["MACD / signal", `${fmt(I.macd, 2)} / ${fmt(I.macd_signal, 2)}`],
+    ["MACD histogram", fmt(I.macd_hist, 3)], ["EMA 9 / 21", `${fmt(I.ema9, 2)} / ${fmt(I.ema21, 2)}`],
+    ["SMA 20 / 50 / 200", `${fmt(I.sma20, 2)} / ${fmt(I.sma50, 2)} / ${fmt(I.sma200, 2)}`],
+    ["ATR (14)", fmt(I.atr14, 2)], ["VIX", I.vix == null ? "–" : `${fmt(I.vix, 2)} (${I.vix_change_pct >= 0 ? "+" : ""}${fmt(I.vix_change_pct)}%)`]];
+  if (t.expected_move) ind.push(["Expected move (1 day)", `±${fmt(t.expected_move.daily, 2)}`]);
+  $("indicators").innerHTML = ind.map(([k, v], i) => `<tr><td>${esc(k)}${i < 6 ? per : ""}</td><td>${esc(v)}</td></tr>`).join("");
+}
+$("framePick").addEventListener("click", (ev) => {
+  const b = ev.target.closest("[data-frame]");
+  if (b) document.querySelector(`#chartSpan button[data-span="${b.dataset.frame}"]`)?.click();
+});
 
 function renderSpy(t) {
   $("spyLive").innerHTML = spyLiveHtml(t);
   $("dataSource").textContent = t.data_source === "demo" ? "(sample data – live download unavailable)" : "";
   renderPriceChart(true);
 
-  setScore($("techScore2"), t.score);
-  const learnedNote = t.score_raw != null && Math.round(t.score_raw) !== Math.round(t.score)
-    ? ` · ${signed(t.score_raw)} before learned weights` : "";
-  $("trendText").textContent = `${t.label} · ${t.trend}${learnedNote}`;
-  $("techNote").innerHTML = techNoteHtml(t, state.dash?.saved_prediction);
-  $("components").innerHTML = t.components.map((c) => `
-    <div class="comp"><div class="comp-head"><span>${esc(c.name)} <span class="muted small">(${Math.round(c.weight * 100)}%)</span>
-      ${c.learned != null && Math.abs(c.learned - 1) >= 0.02 ? `<span class="learned-chip" title="Learned from the score history: this part's ${c.score > 0 ? "bullish" : "bearish"} readings count ×${fmt(c.learned, 2)}">learned ×${fmt(c.learned, 2)}</span>` : ""}</span>
-      <strong class="${tone(c.score)}-text">${signed(c.score)}</strong></div>
-      <div class="div-bar"><div class="mid"></div><div class="fill ${c.score >= 0 ? "pos" : "neg"}" style="width:${Math.abs(c.score) / 2}%"></div></div>
-      <div class="comp-detail">${esc(c.detail)}</div>
-      <div class="comp-actions">
-        ${c.reasons?.length ? `<details class="comp-why"><summary>How it got ${signed(c.score)}</summary><ul>${c.reasons.map((r) => `<li>${esc(r)}</li>`).join("")}</ul></details>` : ""}
-        <button type="button" class="ask-btn" data-ask="${esc(`Why is ${c.name} at ${signed(c.score)}?`)}" title="Ask the AI to explain this score">Ask AI why</button>
-      </div></div>`).join("");
-
-  $("signals").innerHTML = t.signals.map((s) =>
-    `<li class="${esc(s.tone)}"><span class="tag ${s.tone === "bullish" ? "bull-text" : s.tone === "bearish" ? "bear-text" : "muted"}">${esc(s.tone)}</span>${esc(s.text)}</li>`).join("")
-    || "<li class='muted'>No notable signals today.</li>";
-
-  const L = t.levels, fp = L.floor_pivots;
-  const rows = [
-    ...L.resistances.slice(0, 3).reverse().map((r) => [`Resistance (${r.touches}×)`, r.price]),
-    ["Price", t.price],
-    ...L.supports.slice(0, 3).map((s) => [`Support (${s.touches}×)`, s.price]),
-    ["Prior-day high / low", `${fmt(L.prior_day_high, 2)} / ${fmt(L.prior_day_low, 2)}`],
-    ["Pivot · R1 · S1", `${fmt(fp.pivot, 2)} · ${fmt(fp.r1, 2)} · ${fmt(fp.s1, 2)}`],
-    ["52-week high / low", `${fmt(L.high_52w, 2)} / ${fmt(L.low_52w, 2)}`],
-  ];
-  $("levels").innerHTML = rows.map(([k, v]) => `<tr><td>${esc(k)}</td><td>${typeof v === "number" ? fmt(v, 2) : esc(v)}</td></tr>`).join("");
-  const I = t.indicators;
-  const ind = [["RSI (14)", fmt(I.rsi14)], ["MACD / signal", `${fmt(I.macd, 2)} / ${fmt(I.macd_signal, 2)}`],
-    ["MACD histogram", fmt(I.macd_hist, 3)], ["EMA 9 / 21", `${fmt(I.ema9, 2)} / ${fmt(I.ema21, 2)}`],
-    ["SMA 20 / 50 / 200", `${fmt(I.sma20, 2)} / ${fmt(I.sma50, 2)} / ${fmt(I.sma200, 2)}`],
-    ["ATR (14)", fmt(I.atr14, 2)], ["VIX", I.vix == null ? "–" : `${fmt(I.vix, 2)} (${I.vix_change_pct >= 0 ? "+" : ""}${fmt(I.vix_change_pct)}%)`]];
-  if (t.expected_move) ind.push(["Expected move (1 day)", `±${fmt(t.expected_move.daily, 2)}`]);
-  $("indicators").innerHTML = ind.map(([k, v]) => `<tr><td>${esc(k)}</td><td>${esc(v)}</td></tr>`).join("");
+  renderTechPanel(t);
 }
 
 /* ---------------- calendar ---------------- */
@@ -904,7 +946,11 @@ function renderHistoryTab(h) {
     </div>`).join("") : "<div class='muted small'>The model hasn't learned anything yet – it starts after the first graded day.</div>";
 
   predRegistry.clear();
-  $("predTable").innerHTML = `<tr><th>Day</th><th>Prediction</th><th>SPY move</th><th>Actual</th><th>Error</th><th>Call</th></tr>` +
+  const tfCell = (p) => `<td class="tf-scores">${["1d", "5d", "120"].map((s) => {
+    const sc = s === "120" ? p.tech_score : p.tech_frames?.[s]?.score;
+    return `<span title="${FRAME_INFO[s].name} chart">${sc == null ? "<span class='muted'>–</span>" : `<span class="${tone(sc)}-text">${signed(sc)}</span>`}</span>`;
+  }).join("")}</td>`;
+  $("predTable").innerHTML = `<tr><th>Day</th><th>Prediction</th><th title="Technical score on the 1 Day, 1 Week and 120 Sessions charts at scan time">Chart scores 1D · 1W · 120</th><th>SPY move</th><th>Actual</th><th>Error</th><th>Call</th></tr>` +
     (h.predictions.slice().reverse().slice(0, state.showAllPreds ? undefined : 60).map((p) => {
       predRegistry.set(p.target_date, p);
       const o = p.outcome;
@@ -913,6 +959,7 @@ function renderHistoryTab(h) {
         return `<tr class="clickable pending-row" data-pred="${esc(p.target_date)}" tabindex="0" role="button">
         <td>${esc(shortDate(p.target_date))} <span class="live-tag">so far</span></td>
         <td><strong class="${tone(p.overall)}-text">${signed(p.overall)}</strong> <span class="muted small">${esc(p.label)}</span></td>
+        ${tfCell(p)}
         <td>${pctMove(v.return_pct)} <span class="muted small">${esc(previewSource(v))}</span></td>
         <td><strong class="${tone(v.actual_score)}-text">${signed(v.actual_score)}</strong> <span class="muted small">${esc(v.actual_label)}</span></td>
         <td>${signed(v.error)}</td>
@@ -921,17 +968,41 @@ function renderHistoryTab(h) {
       return `<tr class="clickable" data-pred="${esc(p.target_date)}" tabindex="0" role="button">
         <td>${esc(shortDate(p.target_date))}</td>
         <td><strong class="${tone(p.overall)}-text">${signed(p.overall)}</strong> <span class="muted small">${esc(p.label)}</span></td>
+        ${tfCell(p)}
         <td>${o ? pctMove(o.return_pct) : "<span class='muted'>waiting for close</span>"}</td>
         <td>${o ? `<strong class="${tone(o.actual_score)}-text">${signed(o.actual_score)}</strong> <span class="muted small">${esc(o.actual_label)}</span>` : ""}</td>
         <td>${o ? signed(o.error) : ""}</td>
         <td>${o ? `<span class="hit ${o.direction_hit ? "yes" : "no"}">${o.direction_hit ? "✓ right" : "✗ wrong"}</span>` : ""}</td></tr>`;
-    }).join("") || `<tr><td colspan="6" class="muted">No predictions yet – run a morning scan.</td></tr>`)
+    }).join("") || `<tr><td colspan="7" class="muted">No predictions yet – run a morning scan.</td></tr>`)
     + (h.predictions.length > 60 && !state.showAllPreds
-      ? `<tr><td colspan="6"><button class="btn" id="showAllPreds">Show all ${h.predictions.length} days</button></td></tr>` : "");
+      ? `<tr><td colspan="7"><button class="btn" id="showAllPreds">Show all ${h.predictions.length} days</button></td></tr>` : "");
   if ($("showAllPreds")) $("showAllPreds").onclick = () => { state.showAllPreds = true; renderHistoryTab(state.hist); };
 }
 
 const predRegistry = new Map();
+function frameBreakdownHtml(f) {  // a saved 1-day / 1-week breakdown
+  const I = f.indicators || {};
+  const ind = [["RSI", I.rsi14, 1], ["MACD hist", I.macd_hist, 3], ["EMA 9", I.ema9, 2], ["EMA 21", I.ema21, 2],
+    ["SMA 20", I.sma20, 2], ["SMA 50", I.sma50, 2]].filter(([, v]) => v != null).map(([k, v, d]) => `${k} ${fmt(v, d)}`).join(" · ");
+  return `<div class="numbers">Score ${signed(f.score)}${f.label ? ` ${esc(f.label)}` : ""}${f.trend ? ` · ${esc(f.trend)}` : ""}${f.as_of ? ` · bar of ${esc(fmtDateTime(f.as_of))}` : ""}</div>
+    <table class="kv">${f.components.map((c) => `<tr><td>${esc(c.name)} <span class="muted small">(${Math.round(c.weight * 100)}%)</span>
+      ${c.reasons?.length ? `<div class="muted small">${c.reasons.map(esc).join("<br>")}</div>` : c.detail ? `<div class="muted small">${esc(c.detail)}</div>` : ""}</td>
+      <td><strong class="${tone(c.score)}-text">${signed(c.score)}</strong></td></tr>`).join("")}</table>
+    ${ind ? `<div class="muted small" style="margin-top:6px">${esc(ind)}</div>` : ""}`;
+}
+
+function techFramesHtml(p, span) {
+  const tabs = ["1d", "5d", "120"].map((s) => {
+    const sc = s === "120" ? p.tech_score : p.tech_frames?.[s]?.score;
+    return `<button type="button" class="frame-chip${s === span ? " active" : ""}" data-pred-frame="${s}">${FRAME_INFO[s].name}
+      <strong class="${sc == null ? "muted" : tone(sc)}-text">${sc == null ? "–" : signed(sc)}</strong></button>`;
+  }).join("");
+  const body = span === "120" ? techBreakdownHtml(p)
+    : p.tech_frames?.[span] ? frameBreakdownHtml(p.tech_frames[span])
+    : `<p class="muted small">The ${FRAME_INFO[span].name} breakdown wasn't saved for this day (predictions save it from the update that added it).</p>`;
+  return `<div class="frame-tabs">${tabs}</div><div class="muted small">${FRAME_INFO[span].name} chart · ${FRAME_INFO[span].bars}${span === "120" ? " – the score used in the prediction and the learning" : ""}</div>${body}`;
+}
+
 function techBreakdownHtml(p) {
   if (!p.tech_components?.length) {
     return `<p class="muted small">Technical score ${signed(p.tech_score)}. The breakdown by part wasn't saved for this day (predictions save it from the update that added it).</p>`;
@@ -962,7 +1033,7 @@ function openPrediction(p, anchor) {
       : p.preview ? `<p class="muted small"><span class="live-tag">so far</span> Not graded yet – this is where it stands right now.</p>${previewHtml(p, true)}`
       : `<p class="muted">Not graded yet – waiting for the close on this day.</p>`}
     <h4>SPY technicals at the time</h4>
-    ${techBreakdownHtml(p)}
+    <div id="predFrames" data-date="${esc(p.target_date)}">${techFramesHtml(p, "120")}</div>
     <h4>News category scores at the time</h4>
     <table class="kv">${p.categories.map((c) => `<tr><td>${esc(names[c.key] || c.key)}<div class="muted small">${esc(c.headline || "")}</div></td>
       <td><strong class="${tone(c.score)}-text">${signed(c.score)}</strong></td></tr>`).join("")}</table>
@@ -971,6 +1042,13 @@ function openPrediction(p, anchor) {
     <div class="bubble-ask"><button type="button" class="ask-btn" data-ask="${esc(`Explain the prediction for ${p.target_date}: why was it ${signed(p.overall)}${o ? `, and why was it ${o.direction_hit ? "right" : "wrong"}` : ""}?`)}">Ask AI about this day</button></div>`;
   showModal(anchor);
 }
+$("modalBody").addEventListener("click", (ev) => {
+  const b = ev.target.closest("[data-pred-frame]");
+  const box = $("predFrames");
+  if (!b || !box) return;
+  box.innerHTML = techFramesHtml(predRegistry.get(box.dataset.date), b.dataset.predFrame);
+  placeBubble();
+});
 document.addEventListener("click", (ev) => {
   const row = ev.target.closest("[data-pred]");
   if (row) openPrediction(predRegistry.get(row.dataset.pred), row);
@@ -1287,7 +1365,7 @@ async function askAi(question) {
   try {
     const r = await fetch("/api/chat", {
       method: "POST", headers: { "Content-Type": "application/json" }, signal: chat.abort.signal,
-      body: JSON.stringify({ page: currentPage(),
+      body: JSON.stringify({ page: currentPage(), chart: chartSpan,
         messages: chat.messages.slice(0, -1).filter((m) => m.content && !m.error).slice(-12)
           .map(({ role, content }) => ({ role, content })) }),
     });

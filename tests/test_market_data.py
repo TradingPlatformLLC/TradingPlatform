@@ -120,3 +120,27 @@ def test_premarket_trading_becomes_a_provisional_bar_before_the_open():
     # once the regular session starts, the normal intraday update takes over
     df, info = with_premarket(daily, bars, now=datetime(2026, 12, 16, 9, 45, tzinfo=ET))
     assert info is None and len(df) == 2
+
+
+def test_each_chart_gets_its_own_technical_breakdown(monkeypatch):
+    import dataclasses
+
+    from backend import market_data
+
+    monkeypatch.setattr(market_data, "settings", dataclasses.replace(market_data.settings, demo_mode=True))
+    vix = market_data.demo_series("^VIX")
+    day = market_data.frame_technicals("SPY", "1d", vix)
+    week = market_data.frame_technicals("SPY", "5d", vix)
+    for f, ret_name, prior in ((day, "1-hour", "prior-day"), (week, "1-day", "prior-week")):
+        assert len(f["components"]) == 5 and -100 <= f["score"] <= 100
+        short = next(c for c in f["components"] if c["key"] == "short_term")
+        assert ret_name in short["name"] and any("normal" in r for r in short["reasons"])
+        sr = next(c for c in f["components"] if c["key"] == "support_resistance")
+        assert "52-week" not in " ".join(sr["reasons"])
+        assert all(c["reasons"][-1].startswith("Total") for c in f["components"])
+        assert "history" not in f and f["as_of"]
+    # the 1-day chart scores 5-minute bars, the 1-week chart 15-minute bars
+    assert pd.Timestamp(day["as_of"]).minute % 5 == 0 and pd.Timestamp(week["as_of"]).minute % 15 == 0
+    # intraday bar-by-bar wording, not "yesterday"
+    mom = next(c for c in day["components"] if c["key"] == "momentum")
+    assert "previous 5-min bar" in " ".join(mom["reasons"])

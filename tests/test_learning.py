@@ -191,3 +191,18 @@ def test_waiting_day_shows_what_it_would_get_if_it_closed_now():
     eve = datetime(2026, 12, 14, 19, 0, tzinfo=ET)
     assert learning.preview(rec, pre, {"time": eve.isoformat(), "price": 599.0, "session": "after-hours"},
                             model_before, eve) is None
+
+
+def test_prediction_saves_each_charts_breakdown():
+    comp = {"key": "trend", "name": "Trend (moving averages)", "score": -40.0, "weight": 0.3, "detail": "d",
+            "reasons": ["Price is below the SMA20: -20 pts", "Total -40"]}
+    frames = {"1d": {"score": 12.0, "label": "Neutral", "trend": "Sideways / mixed", "price": 600.0,
+                     "as_of": "2026-12-15T08:40:00-05:00", "components": [comp], "indicators": {"rsi14": 55.0}},
+              "5d": None}
+    tech = {"score": -10.0, "price": 600.0, "indicators": {"vix": 15.87}, "components": [comp], "frames": frames}
+    rec = learning.record_prediction({"categories": cats(geopolitics=-30)}, tech, learning.load_model(),
+                                     now=datetime.fromisoformat("2026-12-15T08:45:00").replace(tzinfo=ET))
+    saved = storage.load("predictions")[0]
+    assert set(saved["tech_frames"]) == {"1d"} and saved["tech_frames"]["1d"]["score"] == 12.0
+    assert saved["tech_frames"]["1d"]["components"][0]["reasons"][0].startswith("Price is below")
+    assert saved["tech_frames"]["1d"]["indicators"]["rsi14"] == 55.0 and rec["tech_raw"] == -10.0

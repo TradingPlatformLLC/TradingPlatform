@@ -25,6 +25,17 @@ your own computer.
 **SPY Analysis** — candlestick chart (green up, red down) you can switch between **1 Day** (5-minute candles, pre-market/after-hours shaded), **1 Week** (last 5 sessions, 15-minute) and **120 Sessions** (daily). It shows support & resistance, session high/low, prior-day high/low and previous close, and the chart's own gear turns indicators on and off: SMA 20/50/200, EMA 9/21, Bollinger Bands, VWAP, volume, pre-market high/low, or a line chart instead of candles. Also: technical score breakdown, signals
 (support breaks, breakouts, MA crosses, VIX spikes), key levels and indicators.
 
+The **technical score breakdown follows the chart you're looking at**: on **1 Day** it scores the
+5-minute bars, on **1 Week** the 15-minute bars (a month of them, so the 200-bar average has enough
+history), and on **120 Sessions** the daily bars. The chips above the score show all three at once;
+click one to switch. The signals, key levels and indicators below follow the chart too. On the
+intraday charts the averages, RSI and MACD are per bar, the short-term move is the last hour (1 Day)
+or day (1 Week) compared with a normal move of that length, and the prior range and highs/lows are
+the prior day and session (1 Day) or prior week and 5 days (1 Week). The daily (120 Sessions) score
+is the one used in the overall day score and the learning. Every saved prediction keeps all three
+breakdowns: Score History shows them side by side ("Chart scores 1D · 1W · 120") and the
+prediction pop-up has a tab for each.
+
 Each technical part has a **How it got …** link that lists every rule that added or took away points
 (e.g. "Price is below the EMA9: -30 pts"), so you can see exactly where a score like -100 comes from.
 

@@ -134,10 +134,28 @@ def label_for(score: float) -> str:
     return "Strong Bearish"
 
 
-def analyze(df: pd.DataFrame, vix: pd.DataFrame | None = None) -> TechnicalReport:
-    """Score SPY's technical posture from daily OHLCV data (needs ~200+ rows for full detail)."""
+# The three chart views, each scored on its own bars with the same five parts. The 120-session view is
+# the original daily score (used in the overall day score and the learning); 1 Day and 1 Week score the
+# 5-minute and 15-minute bars the matching charts show.
+FRAMES = {
+    "120": {"name": "120 Sessions", "bars": "daily bars", "unit": "day", "ret_bars": 5, "ret_name": "5-day"},
+    "5d": {"name": "1 Week", "bars": "15-minute bars", "unit": "15-min bar", "ret_bars": 26, "ret_name": "1-day (26 bars)"},
+    "1d": {"name": "1 Day", "bars": "5-minute bars", "unit": "5-min bar", "ret_bars": 12, "ret_name": "1-hour (12 bars)"},
+}
+
+
+def analyze(df: pd.DataFrame, vix: pd.DataFrame | None = None, frame: str = "120",
+            context: dict | None = None) -> TechnicalReport:
+    """Score SPY's technical posture from OHLCV bars (needs ~200+ bars for full detail).
+
+    `frame` picks the bar size ("120" daily, "5d" 15-minute, "1d" 5-minute). For the intraday frames,
+    `context` supplies what a single bar can't: prev_close (for the day's change), ref_high/low/close and
+    ref_name (the prior session or week, for the prior-range rule and pivots) and ext_high/low and
+    ext_name (the period's extremes, in place of the 52-week high/low)."""
+    fr = FRAMES[frame]
+    intraday = frame != "120"
     if len(df) < 30:
-        raise ValueError("need at least 30 daily bars to analyze SPY")
+        raise ValueError(f"need at least 30 {fr['bars']} to analyze SPY")
 
     df = df.copy()
     close = df["Close"]
@@ -149,7 +167,8 @@ def analyze(df: pd.DataFrame, vix: pd.DataFrame | None = None) -> TechnicalRepor
 
     last, prev = df.iloc[-1], df.iloc[-2]
     price = float(last["Close"])
-    change_pct = (price / float(prev["Close"]) - 1) * 100
+    ctx = context or {}
+    change_pct = (price / float(ctx.get("prev_close") or prev["Close"]) - 1) * 100
     signals: list[dict] = []
 
     def sig(text: str, tone: str) -> None:
@@ -189,10 +208,10 @@ def analyze(df: pd.DataFrame, vix: pd.DataFrame | None = None) -> TechnicalRepor
             sig("Golden cross (SMA50 crossed above SMA200)" if golden else "Death cross (SMA50 crossed below SMA200)",
                 "bullish" if golden else "bearish")
     if has("SMA200") and (prev["Close"] > prev["SMA200"]) != (price > last["SMA200"]):
-        sig("Crossed " + ("above" if price > last["SMA200"] else "below") + " the 200-day moving average",
+        sig("Crossed " + ("above" if price > last["SMA200"] else "below") + f" the 200-{fr['unit']} moving average",
             "bullish" if price > last["SMA200"] else "bearish")
     if has("SMA50") and (prev["Close"] > prev["SMA50"]) != (price > last["SMA50"]):
-        sig("Crossed " + ("above" if price > last["SMA50"] else "below") + " the 50-day moving average",
+        sig("Crossed " + ("above" if price > last["SMA50"] else "below") + f" the 50-{fr['unit']} moving average",
             "bullish" if price > last["SMA50"] else "bearish")
     trend_score = _clamp(trend_pts)
     trend_why = total(trend_why, trend_pts, trend_score)
@@ -224,7 +243,8 @@ def analyze(df: pd.DataFrame, vix: pd.DataFrame | None = None) -> TechnicalRepor
     macd_pts = 25 if hist > 0 else -25
     mom_why.append(f"MACD histogram is {hist:+.3f} ({'above' if hist > 0 else 'below'} zero): {pts(macd_pts)}")
     macd_pts += 15 if hist > prev_hist else -15
-    mom_why.append(f"MACD histogram is {'rising' if hist > prev_hist else 'falling'} vs yesterday "
+    before = "yesterday" if not intraday else f"the previous {fr['unit']}"
+    mom_why.append(f"MACD histogram is {'rising' if hist > prev_hist else 'falling'} vs {before} "
                    f"({prev_hist:+.3f} -> {hist:+.3f}): {pts(15 if hist > prev_hist else -15)}")
     if (prev_hist <= 0 < hist) or (prev_hist >= 0 > hist):
         sig("MACD " + ("bullish" if hist > 0 else "bearish") + " crossover", "bullish" if hist > 0 else "bearish")
@@ -241,23 +261,37 @@ def analyze(df: pd.DataFrame, vix: pd.DataFrame | None = None) -> TechnicalRepor
     st_pts += 30 if up921 else -30
     st_why.append(f"EMA9 ({last['EMA9']:.2f}) is {'above' if up921 else 'below'} the EMA21 ({last['EMA21']:.2f}): "
                   f"{pts(30 if up921 else -30)}")
-    ret5 = (price / float(close.iloc[-6]) - 1) * 100 if len(close) > 6 else 0.0
-    ret_pts = _clamp(ret5 * 15, -40, 40)
+    n = fr["ret_bars"]
+    ret5 = (price / float(close.iloc[-n - 1]) - 1) * 100 if len(close) > n + 1 else 0.0
+    if not intraday:
+        ret_pts = _clamp(ret5 * 15, -40, 40)
+        st_why.append(f"5-day return is {ret5:+.2f}%: return x 15, limited to ±40 = {pts(ret_pts)}")
+    else:
+        # Intraday moves are judged against a normal move of that length (the bars' ATR x sqrt(bars)),
+        # so 2 normal moves = ±40.
+        normal = float(last["ATR"]) / price * 100 * math.sqrt(n)
+        z = ret5 / normal if normal > 0 else 0.0
+        ret_pts = _clamp(z * 20, -40, 40)
+        st_why.append(f"{fr['ret_name']} return is {ret5:+.2f}% ({z:+.1f}x a normal {fr['ret_name'].split(' ')[0]} "
+                      f"move of {normal:.2f}%): x 20, limited to ±40 = {pts(ret_pts)}")
     st_pts += ret_pts
-    st_why.append(f"5-day return is {ret5:+.2f}%: return x 15, limited to ±40 = {pts(ret_pts)}")
     short_term_score = _clamp(st_pts)
     st_why = total(st_why, st_pts, short_term_score)
 
     # --- 4. Support / resistance
     supports, resistances = swing_levels(df)
-    prior_high, prior_low = float(prev["High"]), float(prev["Low"])
-    pivot = (float(prev["High"]) + float(prev["Low"]) + float(prev["Close"])) / 3
+    if intraday and ctx.get("ref_high") is not None:
+        prior_high, prior_low, prior_close = float(ctx["ref_high"]), float(ctx["ref_low"]), float(ctx["ref_close"])
+    else:
+        prior_high, prior_low, prior_close = float(prev["High"]), float(prev["Low"]), float(prev["Close"])
+    ref_name = ctx.get("ref_name", "prior-day") if intraday else "prior-day"
+    pivot = (prior_high + prior_low + prior_close) / 3
     floor = {
         "pivot": round(pivot, 2),
-        "r1": round(2 * pivot - float(prev["Low"]), 2),
-        "s1": round(2 * pivot - float(prev["High"]), 2),
-        "r2": round(pivot + (float(prev["High"]) - float(prev["Low"])), 2),
-        "s2": round(pivot - (float(prev["High"]) - float(prev["Low"])), 2),
+        "r1": round(2 * pivot - prior_low, 2),
+        "s1": round(2 * pivot - prior_high, 2),
+        "r2": round(pivot + (prior_high - prior_low), 2),
+        "s2": round(pivot - (prior_high - prior_low), 2),
     }
     sr_pts, sr_why = 0.0, []
     atr_val = float(last["ATR"])
@@ -269,7 +303,7 @@ def analyze(df: pd.DataFrame, vix: pd.DataFrame | None = None) -> TechnicalRepor
         major = max(broken, key=lambda lv: lv["touches"])
         sr_pts -= 50 + 10 * min(major["touches"], 3)
         sr_why.append(f"Closed below support at {major['price']:.2f} (tested {major['touches']}x) that held "
-                      f"yesterday: {pts(-(50 + 10 * min(major['touches'], 3)))}")
+                      f"{'yesterday' if not intraday else 'on the previous ' + fr['unit']}: {pts(-(50 + 10 * min(major['touches'], 3)))}")
         sig(f"Broke below support at {major['price']:.2f} ({major['touches']} touch"
             f"{'es' if major['touches'] > 1 else ''})", "bearish")
     if reclaimed:
@@ -280,12 +314,12 @@ def analyze(df: pd.DataFrame, vix: pd.DataFrame | None = None) -> TechnicalRepor
         sig(f"Broke out above resistance at {major['price']:.2f}", "bullish")
     if price < prior_low:
         sr_pts -= 15
-        sr_why.append(f"Price {price:.2f} is below the prior-day low ({prior_low:.2f}): {pts(-15)}")
-        sig(f"Trading below prior-day low ({prior_low:.2f})", "bearish")
+        sr_why.append(f"Price {price:.2f} is below the {ref_name} low ({prior_low:.2f}): {pts(-15)}")
+        sig(f"Trading below {ref_name} low ({prior_low:.2f})", "bearish")
     elif price > prior_high:
         sr_pts += 15
-        sr_why.append(f"Price {price:.2f} is above the prior-day high ({prior_high:.2f}): {pts(15)}")
-        sig(f"Trading above prior-day high ({prior_high:.2f})", "bullish")
+        sr_why.append(f"Price {price:.2f} is above the {ref_name} high ({prior_high:.2f}): {pts(15)}")
+        sig(f"Trading above {ref_name} high ({prior_high:.2f})", "bullish")
     # Room to run: distance to nearest levels in ATRs
     if supports and resistances and atr_val > 0:
         room_up = (resistances[0]["price"] - price) / atr_val
@@ -295,19 +329,26 @@ def analyze(df: pd.DataFrame, vix: pd.DataFrame | None = None) -> TechnicalRepor
         sr_why.append(f"Room to run: {room_up:.2f} ATR up to resistance {resistances[0]['price']:.2f} vs "
                       f"{room_down:.2f} ATR down to support {supports[0]['price']:.2f} (ATR {atr_val:.2f}); "
                       f"(up - down) x 8, limited to ±25 = {pts(room_pts)}")
-    high_52w = float(df["High"].tail(252).max())
-    low_52w = float(df["Low"].tail(252).min())
-    if price >= high_52w * 0.995:
+    if intraday and ctx.get("ext_high") is not None:
+        high_52w, low_52w, ext = float(ctx["ext_high"]), float(ctx["ext_low"]), ctx.get("ext_name", "period")
+        tol = atr_val  # within one bar's normal range of the extreme
+    else:
+        high_52w, low_52w, ext = float(df["High"].tail(252).max()), float(df["Low"].tail(252).min()), "52-week"
+        tol = price * 0.005
+    near_high, near_low = price >= high_52w - tol, price <= low_52w + tol
+    if near_high and near_low:
+        near_high = near_low = False  # range too narrow to say either
+    if near_high:
         sr_pts += 20
-        sr_why.append(f"At / near the 52-week high ({high_52w:.2f}): {pts(20)}")
-        sig("At / near 52-week high", "bullish")
-    if price <= low_52w * 1.005:
+        sr_why.append(f"At / near the {ext} high ({high_52w:.2f}): {pts(20)}")
+        sig(f"At / near {ext} high", "bullish")
+    if near_low:
         sr_pts -= 20
-        sr_why.append(f"At / near the 52-week low ({low_52w:.2f}): {pts(-20)}")
-        sig("At / near 52-week low", "bearish")
+        sr_why.append(f"At / near the {ext} low ({low_52w:.2f}): {pts(-20)}")
+        sig(f"At / near {ext} low", "bearish")
     sr_score = _clamp(sr_pts)
     if not sr_why:
-        sr_why.append("No level was broken and price is inside the prior-day range: 0 pts")
+        sr_why.append(f"No level was broken and price is inside the {ref_name} range: 0 pts")
     sr_why = total(sr_why, sr_pts, sr_score)
 
     # --- 5. Volatility regime (VIX)
@@ -347,8 +388,9 @@ def analyze(df: pd.DataFrame, vix: pd.DataFrame | None = None) -> TechnicalRepor
         Component("Momentum (RSI / MACD)", round(momentum_score, 1), 0.20,
                   f"RSI {r:.1f}; MACD hist {hist:+.3f} ({'rising' if hist > prev_hist else 'falling'})", "momentum",
                   mom_why),
-        Component("Short-term (EMA 9/21, 5-day)", round(short_term_score, 1), 0.15,
-                  f"EMA9 {last['EMA9']:.2f} / EMA21 {last['EMA21']:.2f}; 5-day {ret5:+.2f}%", "short_term",
+        Component(f"Short-term (EMA 9/21, {fr['ret_name'].split(' ')[0]})", round(short_term_score, 1), 0.15,
+                  f"EMA9 {last['EMA9']:.2f} / EMA21 {last['EMA21']:.2f}; {fr['ret_name'].split(' ')[0]} {ret5:+.2f}%",
+                  "short_term",
                   st_why),
         Component("Support / resistance", round(sr_score, 1), 0.20,
                   f"nearest support {supports[0]['price'] if supports else 'n/a'}, "
@@ -377,8 +419,8 @@ def analyze(df: pd.DataFrame, vix: pd.DataFrame | None = None) -> TechnicalRepor
 
     from .chart_data import to_rows, with_indicators
 
-    history = to_rows(with_indicators(df[["Open", "High", "Low", "Close", "Volume"]]).tail(120), "date",
-                      fmt=lambda ts: ts.strftime("%Y-%m-%d"))
+    history = [] if intraday else to_rows(with_indicators(df[["Open", "High", "Low", "Close", "Volume"]]).tail(120),
+                                          "date", fmt=lambda ts: ts.strftime("%Y-%m-%d"))
     for row in history:
         row["close"] = row["c"]  # kept for older callers
 
