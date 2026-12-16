@@ -17,6 +17,7 @@ from zoneinfo import ZoneInfo
 
 from . import storage
 from .config import settings
+from .event_info import enrich
 from .market_calendar import computed_events
 
 log = logging.getLogger(__name__)
@@ -154,7 +155,7 @@ def get_events(days: int = 45, start: date | None = None) -> list[dict]:
     else:
         source = (storage.load("calendar") or {}).get("fetched_events", [])
     fetched = [e for e in source if start.isoformat() <= e["date"] <= end.isoformat()]
-    return _dedupe(computed_events(start, end) + fetched)
+    return [enrich(e) for e in _dedupe(computed_events(start, end) + fetched)]
 
 
 def events_on(d: date) -> list[dict]:
