@@ -7,6 +7,7 @@ full scan, so the dashboard can show that news has moved on and a new full scan 
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 
 from . import news_sources
@@ -28,8 +29,9 @@ def check(brief: dict | None, now: datetime | None = None, collect=news_sources.
         known[c["key"]] = {_key(s["title"]) for s in c.get("sources", [])} | {_key(e) for e in c.get("key_events", [])}
 
     out, total, failed = {}, 0, 0
-    for cat in CATEGORIES:
-        items, errors = collect(cat)
+    with ThreadPoolExecutor(max_workers=4) as pool:  # categories in parallel: seconds, not a minute
+        results = list(pool.map(collect, CATEGORIES))
+    for cat, (items, errors) in zip(CATEGORIES, results):
         failed += len(errors)
         seen = known.get(cat.key, set())
         new = [i for i in items if i["published"] and i["published"] > since and _key(i["title"]) not in seen]

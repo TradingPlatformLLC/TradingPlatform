@@ -27,9 +27,10 @@ log = logging.getLogger("spy-desk")
 ET = ZoneInfo("America/New_York")
 
 scan_state: dict = {"running": False, "status": "idle", "step": 0, "total": 0, "message": "", "error": None,
-                    "started_at": None, "finished_at": None}
+                    "trigger": None, "started_at": None, "finished_at": None}
 calendar_state: dict = {"running": False, "error": None}
-quick_state: dict = {"running": False, "last_run": None, "prices_at": None, "error": None}
+quick_state: dict = {"running": False, "step": "", "last_run": None, "prices_at": None, "error": None}
+QUICK_STEP_TIMEOUT = 90  # seconds; a slow data source can't keep a quick update "Updating…" forever
 FRESH_SCAN_MINUTES = 60  # a full scan younger than this isn't repeated at start-up or by the auto scan
 
 
@@ -160,12 +161,13 @@ def save_scan_results(brief: dict, tech: dict) -> None:
     learning.record_prediction(brief, tech, learning.load_model())
 
 
-async def run_scan_job() -> None:
+async def run_scan_job(trigger: str = "manual") -> None:
     from .news_agent import run_scan
 
     if scan_state["running"]:
         return
     scan_state.update(running=True, status="running", step=0, total=0, message="Starting scan", error=None,
+                      trigger=trigger,
                       started_at=datetime.now(ET).isoformat(), finished_at=None)
 
     def progress(step: int, total: int, message: str) -> None:
@@ -213,27 +215,44 @@ async def run_calendar_job() -> None:
 
 async def run_quick_update() -> None:
     """The lightweight refresh between full scans: SPY data, calendar, grading and a headline
-    check. No AI calls, so it takes seconds and doesn't load the GPU."""
-    if quick_state["running"] or scan_state["running"]:
+    check. No AI calls, so it can run while a full scan is going and doesn't load the GPU."""
+    if quick_state["running"]:
         return
-    quick_state.update(running=True, error=None)
+    quick_state.update(running=True, step="Starting", error=None)
+    problems = []
+
+    async def step(name, fn, *args):
+        quick_state["step"] = name
+        try:
+            return await asyncio.wait_for(asyncio.to_thread(fn, *args), QUICK_STEP_TIMEOUT)
+        except asyncio.TimeoutError:
+            log.warning("quick update: %s took longer than %ss; skipped", name, QUICK_STEP_TIMEOUT)
+            problems.append(f"{name} timed out")
+        except Exception as exc:
+            log.exception("quick update: %s failed", name)
+            problems.append(f"{name}: {type(exc).__name__}: {exc}")
+        return None
+
     try:
         if not settings.demo_mode:
-            await asyncio.to_thread(spy_technicals, True)  # fresh SPY/VIX download, not the cache
+            await step("Refreshing SPY prices", spy_technicals, True)  # fresh download, not the cache
             quick_state["prices_at"] = datetime.now(ET).isoformat()  # lets the page show new prices right away
             cal = storage.load("calendar") or {}
             if not (cal.get("updated_at") or "").startswith(today_et().isoformat()):
-                await run_calendar_job()
-            await asyncio.to_thread(grade_predictions)
+                quick_state["step"] = "Refreshing calendar"
+                try:
+                    await asyncio.wait_for(run_calendar_job(), QUICK_STEP_TIMEOUT)
+                except asyncio.TimeoutError:
+                    problems.append("calendar refresh timed out")
+            await step("Grading past predictions", grade_predictions)
             brief = latest_brief()
             if brief:
-                watch = await asyncio.to_thread(news_watch.check, brief)
-                storage.save("news_watch", watch)
-    except Exception as exc:
-        log.exception("quick update failed")
-        quick_state["error"] = f"{type(exc).__name__}: {exc}"
+                watch = await step("Checking headlines", news_watch.check, brief)
+                if watch and latest_brief() and latest_brief()["generated_at"] == brief["generated_at"]:
+                    storage.save("news_watch", watch)
     finally:
-        quick_state.update(running=False, last_run=datetime.now(ET).isoformat())
+        quick_state.update(running=False, step="", last_run=datetime.now(ET).isoformat(),
+                           error="; ".join(problems) or None)
 
 
 def full_scan_is_fresh() -> bool:
@@ -245,12 +264,16 @@ async def startup_tasks() -> None:
     """Full scan when the program starts (unless one just ran), then quick updates on a timer."""
     if settings.scan_on_start and not settings.demo_mode:
         if full_scan_is_fresh():
-            log.info("start-up: last full scan is under %d minutes old; doing a quick update instead",
-                     FRESH_SCAN_MINUTES)
+            age = round(brief_age_minutes(latest_brief()))
+            log.info("start-up: last full scan is %d minutes old; doing a quick update instead", age)
+            now = datetime.now(ET).isoformat()
+            scan_state.update(status="skipped", trigger="start-up", started_at=now, finished_at=now,
+                              message=f"Start-up: the last full scan was {age} min ago, so only a quick update "
+                                      "ran. Click “Run morning scan” for a new full scan.")
             await run_quick_update()
         else:
             log.info("start-up: running a full scan")
-            await run_scan_job()
+            await run_scan_job("start-up")
     if settings.quick_update_minutes <= 0:
         return
     while True:
@@ -275,7 +298,7 @@ async def auto_scan_loop() -> None:
                 log.info("auto scan skipped: a full scan is running or ran within the last hour")
             else:
                 log.info("auto scan starting")
-                await run_scan_job()
+                await run_scan_job("auto")
         await asyncio.sleep(60)
 
 
@@ -345,12 +368,16 @@ async def calendar_refresh():
 
 @app.post("/api/quick-update")
 async def quick_update():
-    if scan_state["running"]:
-        raise HTTPException(409, "a full scan is running")
     if quick_state["running"]:
         raise HTTPException(409, "a quick update is already running")
     asyncio.create_task(run_quick_update())
     return {"started": True}
+
+
+@app.get("/api/status")
+async def status():
+    """What's running right now; the page polls this so it notices scans started by the program."""
+    return {"scan": scan_state, "quick": quick_state}
 
 
 @app.get("/api/quick-update")

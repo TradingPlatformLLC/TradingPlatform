@@ -117,8 +117,7 @@ function renderNewsWatch(d) {
   const w = d.news_watch, q = d.quick, br = d.brief;
   const every = q.interval_minutes > 0 ? `Quick update every ${q.interval_minutes} min (no AI)` : "Automatic quick update is off";
   $("quickInfo").textContent = `${every}${q.last_run ? ` · last ${clock(q.last_run)}` : ""}${q.error ? ` · last one failed: ${q.error}` : ""}`;
-  $("quickBtn").disabled = q.running || d.scan.running;
-  $("quickBtn").textContent = q.running ? "Updating…" : "Quick update";
+  renderQuick(q);
   if (!br) {
     $("newsWatch").innerHTML = "<p class='muted small'>Run a full scan first; quick updates then watch for headlines published after it.</p>";
     $("newsWatchList").innerHTML = "";
@@ -159,27 +158,20 @@ function openWatch(key, anchor) {
   showModal(anchor);
 }
 
+const QUICK_STEP_LABELS = { "Refreshing SPY prices": "Updating prices…", "Refreshing calendar": "Updating calendar…",
+  "Grading past predictions": "Grading…", "Checking headlines": "Checking news…" };
+function renderQuick(q) {
+  $("quickBtn").disabled = !!q.running;  // a full scan doesn't block it: quick updates use no AI
+  $("quickBtn").textContent = q.running ? (QUICK_STEP_LABELS[q.step] || "Updating…") : "Quick update";
+}
+
+let quickByUser = false;
 async function quickUpdate() {
   try {
     await api("/api/quick-update", { method: "POST" });
-    $("quickBtn").disabled = true; $("quickBtn").textContent = "Updating…";
-    let pricesShown = state.dash?.quick?.prices_at;
-    const wait = async () => {
-      let q;
-      try { q = await api("/api/quick-update"); } catch { setTimeout(wait, 3000); return; }
-      if (q.running) {
-        // New SPY prices arrive first; show them now rather than after the headline check.
-        if (q.prices_at && q.prices_at !== pricesShown) {
-          pricesShown = q.prices_at;
-          await loadDashboard();
-          $("quickBtn").disabled = true; $("quickBtn").textContent = "Checking news…";
-        }
-        setTimeout(wait, 1500); return;
-      }
-      await loadDashboard();
-      if (q.error) showError(`Quick update failed: ${q.error}`);
-    };
-    setTimeout(wait, 800);
+    quickByUser = true;
+    renderQuick({ running: true, step: "Starting" });
+    kickStatus();
   } catch (e) { showError(e.message); }
 }
 $("quickBtn").onclick = quickUpdate;
@@ -767,14 +759,14 @@ function renderScan(s) {
   const bar = $("scanBar");
   $("scanBtn").disabled = s.running;
   $("scanBtn").textContent = s.running ? "Scanning…" : "Run morning scan";
-  $("quickBtn").disabled = s.running;
   bar.classList.toggle("done", !s.running && s.status === "done");
   bar.classList.toggle("failed", !s.running && s.status === "failed");
   $("scanClose").hidden = s.running;
   bar.hidden = false;
   if (s.running) {
     $("scanFill").style.width = s.total ? `${(s.step / s.total) * 100}%` : "4%";
-    $("scanMsg").textContent = `${s.message}${s.total ? ` (${s.step}/${s.total})` : ""}`;
+    const who = s.trigger === "start-up" ? "Start-up full scan · " : s.trigger === "auto" ? "Scheduled full scan · " : "Full scan · ";
+    $("scanMsg").textContent = `${who}${s.message}${s.total ? ` (${s.step}/${s.total})` : ""}`;
   } else if (s.status === "done") {
     const at = s.finished_at ? new Date(s.finished_at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) : "";
     const took = s.started_at && s.finished_at ? Math.round((new Date(s.finished_at) - new Date(s.started_at)) / 1000) : null;
@@ -783,23 +775,28 @@ function renderScan(s) {
     $("scanMsg").textContent = `✓ Scan finished${at ? ` at ${at}` : ""}${dur} – dashboard, scores and history are updated`;
   } else if (s.status === "failed") {
     $("scanMsg").textContent = "✕ Scan failed – see the message above";
+  } else if (s.status === "skipped") {
+    $("scanFill").style.width = "0";
+    $("scanMsg").textContent = `ℹ ${s.message}`;
   } else {
     bar.hidden = true;
   }
 }
 $("scanClose").onclick = () => { $("scanBar").hidden = true; };
 
-let pollFailures = 0;
+let pollFailures = 0, scanPolling = false;
 async function pollScan() {
+  scanPolling = true;
   let s;
   try { s = await api("/api/scan"); pollFailures = 0; }
   catch (e) { // a busy or briefly unreachable server shouldn't freeze the bar: keep checking
     if (++pollFailures <= 20) setTimeout(pollScan, 4000);
-    else showError(`Lost contact with the app while scanning: ${e.message}`);
+    else { scanPolling = false; showError(`Lost contact with the app while scanning: ${e.message}`); }
     return;
   }
   renderScan(s);
   if (s.running) { setTimeout(pollScan, 2500); return; }
+  scanPolling = false;
   if (s.error) showError(`Scan failed: ${s.error}`);
   else $("errorBanner").hidden = true;
   await loadDashboard();
@@ -811,20 +808,50 @@ async function pollScan() {
 $("scanBtn").onclick = async () => {
   try {
     await api("/api/scan", { method: "POST" });
-    renderScan({ running: true, step: 0, total: 0, message: "Starting scan" });
-    setTimeout(pollScan, 1500);
+    renderScan({ running: true, step: 0, total: 0, message: "Starting scan", trigger: "manual" });
+    if (!scanPolling) { scanPolling = true; setTimeout(pollScan, 1500); }
   } catch (e) { showError(e.message); }
 };
 
 /* ---------------- boot ---------------- */
+/* The program can start work on its own (the start-up scan, the scheduled scan, timed quick updates),
+   so the page keeps asking what's running: every 2 s while something is, every 10 s otherwise. */
+let lastQuick = null, statusTimer = null, statusBusy = false;
+async function watchStatus() {
+  if (statusBusy) return;  // one checker at a time; the running one schedules the next
+  statusBusy = true;
+  clearTimeout(statusTimer);
+  let delay = 10000;
+  try {
+    const st = await api("/api/status");
+    if (st.scan.running && !scanPolling) pollScan();  // show the progress bar for any running scan
+    const q = st.quick;
+    renderQuick(q);
+    if (lastQuick) {
+      const newPrices = q.prices_at && q.prices_at !== lastQuick.prices_at;
+      const finished = lastQuick.running && !q.running;
+      if (newPrices || finished) await loadDashboard();
+      if (finished && q.error && quickByUser) showError(`Quick update: ${q.error}`);
+      if (finished) quickByUser = false;
+    }
+    lastQuick = q;
+    if (st.scan.running || q.running) delay = 2000;
+  } catch { /* server busy or restarting: try again shortly */ }
+  finally {
+    statusBusy = false;
+    clearTimeout(statusTimer);  // exactly one pending check, even if kickStatus ran meanwhile
+    statusTimer = setTimeout(watchStatus, delay);
+  }
+}
+const kickStatus = () => { clearTimeout(statusTimer); statusTimer = setTimeout(watchStatus, 800); };
+
 loadDashboard().then(() => {
   const s = state.dash?.scan;
-  if (!s) return;
-  if (s.running) { pollScan(); return; }  // e.g. the full scan that runs when the program starts
-  if (s.finished_at && Date.now() - new Date(s.finished_at) < 15 * 60000 && s.status !== "idle") {
-    renderScan(s);
+  if (s && !s.running && s.finished_at && Date.now() - new Date(s.finished_at) < 15 * 60000 && s.status !== "idle") {
+    renderScan(s);  // a scan that finished shortly before the page opened
     if (s.error) showError(`Scan failed: ${s.error}`);
   }
+  watchStatus();
 });
 setInterval(loadDashboard, 5 * 60 * 1000); // refresh SPY quotes every 5 minutes
 window.addEventListener("resize", () => {
