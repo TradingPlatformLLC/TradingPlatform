@@ -463,3 +463,26 @@ def test_a_score_filled_in_after_the_open_is_shown_but_not_graded():
     learning.update(spy_frame(600, 606), data_is_real=True, now=datetime(2026, 12, 16, 9, 0, tzinfo=ET))
     graded = storage.load("predictions")[0]
     assert "1d" not in (graded.get("chart_grades") or {})
+
+
+def test_a_deleted_day_cannot_come_back_from_an_older_copy():
+    record("2026-12-14", geopolitics=-60)
+    learning.update(spy_frame(600, 582, day="2026-12-14", prev_day="2026-12-11"), data_is_real=True,
+                    now=datetime(2026, 12, 14, 17, 0, tzinfo=ET))
+    record("2026-12-15", earnings=40)
+    stale = storage.load("predictions")              # e.g. a quick update read the file before the delete
+    assert any(e["target_date"] == "2026-12-14" for e in learning.load_model()["log"])
+    learning.delete_prediction("2026-12-14", now=datetime(2026, 12, 16, 18, 0, tzinfo=ET))
+    learning.save_preds(stale)                        # ...and saved its old copy afterwards
+    assert [p["target_date"] for p in learning.load_preds()] == ["2026-12-15"]
+    assert [p["target_date"] for p in storage.load("predictions")] == ["2026-12-15"]
+    assert not any(e["target_date"] == "2026-12-14" for e in learning.load_model()["log"])  # gone from the log
+    assert learning.stats(learning.load_preds())["all"]["count"] == 0    # no graded day left in the stats
+
+
+def test_a_new_scan_after_deleting_today_is_saved():
+    record_at("2026-12-16T08:30:00", geopolitics=-60)
+    learning.delete_prediction("2026-12-16", now=datetime(2026, 12, 16, 9, 0, tzinfo=ET))
+    assert learning.load_preds() == []
+    record_at("2026-12-16T09:15:00", geopolitics=20)  # made after the delete: a fresh prediction
+    assert [p["categories"][0]["score"] for p in learning.load_preds()] == [20]
