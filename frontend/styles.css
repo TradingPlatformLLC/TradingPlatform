@@ -395,3 +395,4 @@ table.kv td:last-child { text-align: right; }
 .tf-scores sup.hit { font-size: 10px; margin-left: 1px; }
 .chart-grade-line { margin: 4px 0 6px; }
 @media (max-width: 720px) { .chart-grades { grid-template-columns: 1fr; } }
+.period-bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 14px; }

@@ -19,6 +19,11 @@ your own computer.
 - **SPY options posture**: directional bias, confidence, a plain-language strategy idea, the
   VIX-implied expected move for the day and week, and cautions (e.g. CPI at 8:30 today).
 - **AI daily summary**: briefing, key takeaways, what to watch today, upside/downside risks.
+- **Time period toggle** (1 Day · 1 Week · 120 Sessions) at the top: switches which chart's
+  technical score the SPY technicals tile, the overall day score, the alignment check and the options
+  posture use. The news score is the same in all three. 120 Sessions (daily bars, learned weights) is
+  the default and the version Score History saves and grades; 1 Day and 1 Week use plain weights. The
+  choice is remembered.
 - **Catalyst categories**, each scored with confidence, headline, rationale and sources (click a card).
 - Today's events, upcoming high-impact events, and a score history chart.
 

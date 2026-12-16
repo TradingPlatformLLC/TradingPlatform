@@ -88,8 +88,37 @@ function setScore(el, s) {
   el.className = el.className.replace(/\b(bull|bear|neutral)-text\b/g, "").trim() + ` ${tone(s)}-text`;
 }
 
+/* Dashboard time period: which chart's technical score the day score and options posture use.
+   120 Sessions is the default and the one saved as the day's prediction. */
+let dashSpan = localStorage.getItem("dashSpan") || "120";
+function dashView(d) {
+  const v = d.views?.[dashSpan];
+  if (dashSpan === "120" || !v) {
+    return { span: "120", missing: dashSpan !== "120" && !v, o: d.overall, b: d.bias,
+      techLabel: `${d.technicals.label} · ${d.technicals.trend}` };
+  }
+  return { span: dashSpan, missing: false, b: v.bias, techLabel: `${v.technical_label} · ${v.trend}`,
+    o: { ...d.overall, score: v.overall.score, label: v.overall.label, technical_score: v.technical_score, alignment: v.overall.alignment } };
+}
+document.querySelectorAll("#dashSpan button").forEach((b) => b.addEventListener("click", () => {
+  dashSpan = b.dataset.span;
+  localStorage.setItem("dashSpan", dashSpan);
+  if (state.dash) renderDashboard(state.dash);
+}));
+
 function renderDashboard(d) {
-  const o = d.overall, t = d.technicals, b = d.bias;
+  const view = dashView(d);
+  const o = view.o, t = d.technicals, b = view.b;
+  document.querySelectorAll("#dashSpan button").forEach((x) => {
+    x.classList.toggle("active", x.dataset.span === dashSpan);
+    x.setAttribute("aria-selected", x.dataset.span === dashSpan);
+    const v = d.views?.[x.dataset.span];
+    x.title = v ? `Day score ${signed(v.overall.score)} using the ${FRAME_INFO[x.dataset.span].name} technical score (${signed(v.technical_score)})` : "Not enough data yet";
+  });
+  $("dashSpanNote").textContent = view.missing
+    ? `Not enough ${FRAME_INFO[dashSpan].bars} yet – showing 120 Sessions.`
+    : dashSpan === "120" ? "Daily chart, with learned weights – this is what Score History saves and grades."
+    : `Uses the ${FRAME_INFO[dashSpan].name} chart's technical score (${FRAME_INFO[dashSpan].bars}, plain weights). Score History still saves the 120 Sessions version.`;
   $("asOf").textContent = `As of ${fmtDateTime(d.as_of)} · ${d.market_open_today ? "Market open today" : "Market closed today"} · AI: ${d.model}`;
   $("modeBadge").hidden = !d.demo_mode;
 
@@ -109,7 +138,8 @@ function renderDashboard(d) {
     ? `Scanned ${fmtDateTime(d.brief.generated_at)}${d.brief_stale ? " · STALE – run a new scan" : ""}`
     : "No scan yet – click “Run morning scan”";
   setScore($("techScore"), o.technical_score);
-  $("techLabel").textContent = `${t.label} · ${t.trend}`;
+  $("techLabel").textContent = view.techLabel;
+  $("techTitle0").textContent = `SPY technicals · ${FRAME_INFO[view.span].name}`;
   const ext = extendedQuote(t);
   $("spyQuote").innerHTML = `SPY <strong>${fmt(t.price, 2)}</strong> ${chg(t.change_pct)}${t.data_source === "demo" ? " · sample data" : ""}`
     + (ext ? `<br>${ext}` : "") + (t.quote?.fetched_at ? `<br>Prices fetched ${esc(clock(t.quote.fetched_at))}` : "");
@@ -1392,7 +1422,7 @@ async function askAi(question) {
   try {
     const r = await fetch("/api/chat", {
       method: "POST", headers: { "Content-Type": "application/json" }, signal: chat.abort.signal,
-      body: JSON.stringify({ page: currentPage(), chart: chartSpan,
+      body: JSON.stringify({ page: currentPage(), chart: currentPage() === "dashboard" ? dashSpan : chartSpan,
         messages: chat.messages.slice(0, -1).filter((m) => m.content && !m.error).slice(-12)
           .map(({ role, content }) => ({ role, content })) }),
     });
