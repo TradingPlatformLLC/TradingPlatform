@@ -83,11 +83,28 @@ def test_graded_day_is_learned_once_and_kept():
     assert len(preds) == 1 and preds[0]["categories"][0]["score"] == -60
 
 
-def test_rescan_replaces_ungraded_prediction():
+def record_at(when, **scores):
+    tech = {"score": 0.0, "price": 600.0, "indicators": {"vix": 15.87}}
+    return learning.record_prediction({"categories": cats(**scores)}, tech, learning.load_model(),
+                                      now=datetime.fromisoformat(when).replace(tzinfo=ET))
+
+
+def test_first_scan_of_the_day_is_the_one_kept():
     record("2026-12-15", geopolitics=-60)
-    record("2026-12-15", geopolitics=-10)
+    later = record_at("2026-12-15T11:30:00", geopolitics=-10)
     preds = storage.load("predictions")
-    assert len(preds) == 1 and preds[0]["categories"][0]["score"] == -10
+    assert len(preds) == 1 and preds[0]["categories"][0]["score"] == -60
+    assert later["kept"] and later["scanned_at"].startswith("2026-12-15T08:45")
+
+
+def test_evening_scan_is_replaced_by_the_first_scan_on_the_day():
+    record_at("2026-12-14T19:00:00", geopolitics=-60)   # after Monday's close -> predicts Tuesday
+    first = record_at("2026-12-15T08:30:00", geopolitics=-20)
+    record_at("2026-12-15T10:00:00", geopolitics=+40)
+    preds = storage.load("predictions")
+    assert not first.get("kept")
+    assert len(preds) == 1 and preds[0]["categories"][0]["score"] == -20
+    assert learning.made_on_target_day(preds[0])
 
 
 def test_learned_multipliers_change_the_score():

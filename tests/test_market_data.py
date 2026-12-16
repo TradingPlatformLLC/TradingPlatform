@@ -101,3 +101,22 @@ def test_intraday_candles_and_levels(monkeypatch):
     assert week["interval"] == "15-min" and not any(c["ext"] for c in week["rows"])
     assert {c["day"] for c in week["rows"]} == {"Mon 12/14", "Tue 12/15", "Wed 12/16"}
     assert week["prev_close"] == 595.0                      # close before the first session shown
+
+
+def test_premarket_trading_becomes_a_provisional_bar_before_the_open():
+    from datetime import datetime
+
+    from backend.market_data import ET, with_premarket
+
+    daily = pd.DataFrame({"Open": [100.0, 101.0], "High": [102.0, 103.0], "Low": [99.0, 100.0],
+                          "Close": [101.0, 102.0], "Volume": [1e6, 1e6]},
+                         index=pd.to_datetime(["2026-12-14", "2026-12-15"]))
+    idx = pd.date_range("2026-12-16 04:00", "2026-12-16 08:10", freq="1min", tz=ET)
+    bars = pd.DataFrame({"Open": 103.0, "High": 104.0, "Low": 102.5, "Close": 103.5, "Volume": 10.0}, index=idx)
+    df, info = with_premarket(daily, bars, now=datetime(2026, 12, 16, 8, 15, tzinfo=ET))
+    assert len(df) == 3 and df["Close"].iloc[-1] == 103.5 and df["High"].iloc[-1] == 104.0
+    assert info["session"] == "pre-market" and info["price"] == 103.5
+    assert len(daily) == 2  # the official data is untouched (grading uses it)
+    # once the regular session starts, the normal intraday update takes over
+    df, info = with_premarket(daily, bars, now=datetime(2026, 12, 16, 9, 45, tzinfo=ET))
+    assert info is None and len(df) == 2

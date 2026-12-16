@@ -60,8 +60,11 @@ A local model can't browse the web, so the app gathers the headlines itself (up 
 
 ## How it learns from its own track record
 
-1. **Track:** every scan is saved as a prediction for that trading day (or the next one, if you
-   scan after the close), with every category score, the technical score and the overall score.
+1. **Track:** the first full scan of each trading day is saved as that day's prediction, with every
+   category score, the technical score and its breakdown, and the overall score. Later scans that day
+   and quick updates refresh the screen but don't change the saved prediction, so the history grades
+   what you saw when you planned the day. A scan made after the close (or at the weekend) is saved
+   for the next trading day as a stand-in, and the first scan on that day replaces it.
 2. **Grade:** after 4:15 PM ET on that day, the prediction is compared with SPY's actual
    close-to-close move. The move is measured against the move the VIX expected, so a 1% drop on
    a calm day counts for more than on a wild day: one expected move = 40 points, 2.5 = 100.
@@ -164,6 +167,10 @@ window open while you use the app; close it to stop the app.
     since the last full scan. Click **Quick update** to run one now. New headlines appear in the
     "New since the last full scan" card and as "+N new" badges on the categories. They aren't
     scored until the next full scan.
+  - Each quick update also recalculates the **technical score breakdown** (and so the overall day
+    score) from the fresh prices. Before the open it uses the pre-market price as today's bar. The
+    SPY Analysis page says when the breakdown was last updated and what Score History saved for the
+    day; quick updates never change Score History.
   - The SPY numbers on the dashboard also refresh every 5 minutes on their own.
 - **Automatic morning scan:** with `AUTO_SCAN_TIME=08:45` the full scan runs each trading day at
   8:45 AM ET while the server is running, unless a full scan already ran in the last hour.

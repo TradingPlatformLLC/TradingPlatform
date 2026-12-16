@@ -20,7 +20,7 @@ from . import calendar_service, chat, learning, news_watch, scoring, storage, us
 from .config import FRONTEND_DIR, settings
 from .demo_data import sample_brief, sample_news_watch
 from .market_calendar import is_trading_day
-from .market_data import get_daily, intraday_chart, latest_quote
+from .market_data import get_daily, get_daily_now, intraday_chart, latest_quote
 from .technicals import analyze, label_for
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -28,7 +28,7 @@ log = logging.getLogger("spy-desk")
 ET = ZoneInfo("America/New_York")
 
 scan_state: dict = {"running": False, "status": "idle", "step": 0, "total": 0, "message": "", "error": None,
-                    "trigger": None, "started_at": None, "finished_at": None}
+                    "trigger": None, "history_kept_from": None, "started_at": None, "finished_at": None}
 calendar_state: dict = {"running": False, "error": None}
 quick_state: dict = {"running": False, "step": "", "last_run": None, "prices_at": None, "error": None}
 QUICK_TICK_SECONDS = 30  # how often the quick-update timer checks whether one is due
@@ -39,10 +39,14 @@ FRESH_SCAN_MINUTES = 60  # a full scan younger than this isn't repeated at start
 # ---------------------------------------------------------------- building blocks
 
 def spy_technicals(force: bool = False) -> dict:
-    spy, src = get_daily(settings.ticker, force)
+    # Before the open the score uses the pre-market price (a provisional bar for today). This is
+    # what the screen and a scan's prediction see; grading always uses the official daily closes.
+    spy, src, provisional = get_daily_now(settings.ticker, force)
     vix, _ = get_daily("^VIX", force)
     report = analyze(spy, vix).to_dict()
     report["data_source"] = src
+    report["provisional"] = provisional
+    report["computed_at"] = datetime.now(ET).isoformat()
     report["quote"] = latest_quote(settings.ticker) if src != "demo" else None
     return report
 
@@ -111,6 +115,19 @@ def current_model() -> dict:
     return learning.load_model()
 
 
+def saved_prediction_summary() -> dict | None:
+    """What Score History holds for the day being predicted, so the page can show it next to the
+    live scores (which quick updates keep changing)."""
+    if settings.demo_mode:
+        return None
+    p = learning.saved_prediction()
+    if not p:
+        return None
+    return {"target_date": p["target_date"], "scanned_at": p["scanned_at"], "overall": p["overall"],
+            "tech_score": p["tech_score"], "news_score": p["news_score"],
+            "first_of_day": learning.made_on_target_day(p), "graded": bool(p.get("outcome"))}
+
+
 def build_dashboard() -> dict:
     grade_predictions()
     tech = spy_technicals()
@@ -155,6 +172,7 @@ def build_dashboard() -> dict:
         "brief": brief,
         "brief_stale": stale,
         "technicals": tech,
+        "saved_prediction": saved_prediction_summary(),
         "events_today": events_today,
         "upcoming_high_impact": upcoming,
         "scan": scan_state,
@@ -165,11 +183,12 @@ def build_dashboard() -> dict:
 
 # ---------------------------------------------------------------- scan job
 
-def save_scan_results(brief: dict, tech: dict) -> None:
+def save_scan_results(brief: dict, tech: dict) -> dict:
+    """Save the brief and, if it's the first full scan of the trading day, its prediction."""
     storage.save("brief_latest", brief)
     storage.save(f"brief_{today_et().isoformat()}", brief)
     grade_predictions()
-    learning.record_prediction(brief, tech, learning.load_model())
+    return learning.record_prediction(brief, tech, learning.load_model())
 
 
 async def run_scan_job(trigger: str = "manual") -> None:
@@ -178,7 +197,7 @@ async def run_scan_job(trigger: str = "manual") -> None:
     if scan_state["running"]:
         return
     scan_state.update(running=True, status="running", step=0, total=0, message="Starting scan", error=None,
-                      trigger=trigger,
+                      trigger=trigger, history_kept_from=None,
                       started_at=datetime.now(ET).isoformat(), finished_at=None)
 
     def progress(step: int, total: int, message: str) -> None:
@@ -200,7 +219,9 @@ async def run_scan_job(trigger: str = "manual") -> None:
             events = calendar_service.events_on(today_et())
             brief = await run_scan(technical_summary(tech), events, progress)
             scan_state["message"] = "Saving results and updating score history"
-            await asyncio.to_thread(save_scan_results, brief, tech)
+            rec = await asyncio.to_thread(save_scan_results, brief, tech)
+            if rec and rec.get("kept"):
+                scan_state["history_kept_from"] = rec.get("scanned_at")
         scan_state.update(step=scan_state["total"] or 1, total=scan_state["total"] or 1,
                           message="Scan finished", status="done")
     except Exception as exc:

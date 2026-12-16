@@ -20,7 +20,7 @@ def stubs(tmp_path, monkeypatch):
     monkeypatch.setattr(main, "technical_summary", lambda t: "SPY")
     monkeypatch.setattr(main.calendar_service, "events_on", lambda d: [])
     saved = []
-    monkeypatch.setattr(main, "save_scan_results", lambda brief, tech: saved.append(brief))
+    monkeypatch.setattr(main, "save_scan_results", lambda brief, tech: saved.append(brief) or {})
     main.scan_state.update(running=False, status="idle")
     return saved
 
