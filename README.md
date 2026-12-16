@@ -63,7 +63,7 @@ Requires Python 3.11+ and [Ollama](https://ollama.com).
 
 1. Install Ollama and download a model (about 5 GB):
    ```bash
-   ollama pull qwen3.5:4b
+   ollama pull qwen3.5:9b
    ```
 2. Install and start the app:
    ```bash
@@ -76,12 +76,13 @@ Requires Python 3.11+ and [Ollama](https://ollama.com).
 3. Open http://localhost:8000 and click **Run morning scan**. The first scan of the day also
    refreshes the calendar.
 
-- **Choosing a model:** the default is `qwen3.5:4b`, which is small and fast. Set `OLLAMA_MODEL`
-  in `.env` to use any other model you've pulled with `ollama pull`; larger models judge the news
-  more reliably if your hardware can run them.
-- **Thinking mode:** `OLLAMA_THINK=off` (the default) turns off the model's step-by-step reasoning,
-  which keeps scans fast. Set it to `on` to let models that support it reason before scoring
-  (slower), or `auto` to use the model's own default.
+- **Choosing a model:** the default is `qwen3.5:9b`, which fits a 12 GB graphics card. Set
+  `OLLAMA_MODEL` in `.env` to use any other model you've pulled with `ollama pull`: `qwen3.5:4b`
+  for machines without a strong GPU, or a larger model if your hardware can run it. After a scan,
+  `ollama ps` should show `100% GPU`; if part of the model is on the CPU, it's too big.
+- **Thinking mode:** `OLLAMA_THINK=on` (the default) lets the model reason before it scores, which
+  is slower but more careful. Set it to `off` for faster scans, or `auto` to use the model's own
+  default.
 - **Speed:** a scan is 9 model calls (one per category plus the summary). On a laptop this can
   take a few minutes; a GPU makes it much faster. If you have spare GPU memory, raise
   `OLLAMA_CONCURRENCY`.
