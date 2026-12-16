@@ -154,3 +154,21 @@ def test_chat_endpoint_streams_events(monkeypatch):
     assert "".join(e.get("text", "") for e in evs) == "Because the EMA9." and evs[-1]["type"] == "done"
     assert "SPY Analysis page" in sent["messages"][0]["content"]
     assert c.post("/api/chat", json={"messages": []}).status_code == 400
+
+
+def test_dashboard_toggle_period_is_the_day_score_the_ai_explains():
+    d = dashboard()
+    d["views"] = {"1d": {"technical_score": 40.0, "technical_label": "Bullish", "trend": "Uptrend",
+                         "overall": {"score": 6.0, "label": "Neutral",
+                                     "alignment": {"status": "confirmed", "text": "both up"}},
+                         "bias": {"bias": "Neutral", "confidence": 6, "idea": "Wait.", "cautions": []}},
+                  "5d": None, "120": {"technical_score": d["overall"]["technical_score"], "technical_label": "x", "trend": "y",
+                                      "overall": {"score": d["overall"]["score"], "label": "Neutral",
+                                                  "alignment": d["overall"]["alignment"]}, "bias": d["bias"]}}
+    text = chat.snapshot(d, None, "dashboard", "", "1d")
+    on_screen = text.index("Overall day score ON SCREEN (1 Day")
+    assert "+6 (Neutral)" in text[on_screen:on_screen + 80]
+    assert on_screen < text.index("120 Sessions version (NOT on screen")
+    # the 120 Sessions toggle keeps the daily score as the one on screen
+    text = chat.snapshot(d, None, "dashboard", "", "120")
+    assert "Overall day score ON SCREEN (120 Sessions time period): +12" in text

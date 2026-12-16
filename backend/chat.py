@@ -145,23 +145,43 @@ def snapshot(dash: dict, history: dict | None, page: str, asked: str = "", chart
            + (" Questions about a chart part mean that chart's breakdown unless they say otherwise."
               if page == "spy" and chart in CHARTS else "")]
 
-    out.append(f"\n## Overall day score {_signed(o['score'])} ({o['label']})\n"
-               f"News score {_signed(o['news_score'])} x weight {o['weights']['news']:.2f}; technical score "
-               f"{_signed(o['technical_score'])} x weight {o['weights']['technicals']:.2f} "
-               f"(learned blend after {o.get('learning_updates', 0)} graded days). "
-               f"Alignment: {o['alignment']['status']} – {o['alignment']['text']}")
     views = dash.get("views") or {}
-    if any(views.values()):
-        out.append("Day score by time period (dashboard toggle; same news score, technical score from that chart, "
-                   "same blend; 120 Sessions is the one saved and graded): "
-                   + "; ".join(f"{CHARTS[s]}: technicals {_signed(v['technical_score'])} -> day score "
-                               f"{_signed(v['overall']['score'])} {v['overall']['label']}, alignment {v['overall']['alignment']['status']}, "
-                               f"posture {v['bias']['bias']} ({v['bias']['confidence']}%)"
-                               for s, v in views.items() if v))
-    b = dash.get("bias") or {}
-    if b:
-        out.append(f"Trade bias shown: {b.get('bias')} (confidence {b.get('confidence')}%). Idea: {b.get('idea')} "
-                   + " ".join(b.get("cautions") or []))
+    sel = chart if page == "dashboard" and chart in CHARTS and views.get(chart) else "120"
+
+    def day_block(title: str, v_score, v_label, tech_score, align, bias, tech_name: str) -> str:
+        damp = (" Because news and technicals clearly point opposite ways, the blend was multiplied by 0.75."
+                if align.get("status") == "divergent" else "")
+        text = (f"\n## {title}: {_signed(v_score)} ({v_label})\n"
+                f"= news score {_signed(o['news_score'])} x weight {o['weights']['news']:.2f} + {tech_name} technical "
+                f"score {_signed(tech_score)} x weight {o['weights']['technicals']:.2f} (learned blend after "
+                f"{o.get('learning_updates', 0)} graded days).{damp}\n"
+                f"Alignment box: {align['status']} – {align['text']}")
+        if bias:
+            text += (f"\nOptions posture: {bias.get('bias')} (confidence {bias.get('confidence')}%). Idea: {bias.get('idea')} "
+                     + " ".join(bias.get("cautions") or []))
+        return text
+
+    if sel != "120":
+        v = views[sel]
+        out.append(day_block(f"Overall day score ON SCREEN ({CHARTS[sel]} time period)", v["overall"]["score"],
+                             v["overall"]["label"], v["technical_score"], v["overall"]["alignment"], v["bias"],
+                             f"{CHARTS[sel]} (plain weights)"))
+        out.append("When the trader asks about the day score, technicals tile or options posture, answer for this "
+                   f"ON SCREEN {CHARTS[sel]} version and explain it with the {CHARTS[sel]} technical breakdown below. "
+                   "Only mention the 120 Sessions version if asked or to note that it is the one Score History saves.")
+        out.append(day_block("120 Sessions version (NOT on screen; the one saved to Score History and graded)",
+                             o["score"], o["label"], o["technical_score"], o["alignment"], dash.get("bias"),
+                             "120 Sessions (learned weights)"))
+    else:
+        out.append(day_block("Overall day score" + (" ON SCREEN (120 Sessions time period)" if page == "dashboard" else ""),
+                             o["score"], o["label"], o["technical_score"], o["alignment"], dash.get("bias"),
+                             "120 Sessions (daily bars, learned weights)"))
+    others = [s for s, v in views.items() if v and s not in (sel, "120")]
+    if others:
+        out.append("Other time periods on the dashboard toggle (not on screen): "
+                   + "; ".join(f"{CHARTS[s]}: technicals {_signed(views[s]['technical_score'])} -> day score "
+                               f"{_signed(views[s]['overall']['score'])} {views[s]['overall']['label']}, posture "
+                               f"{views[s]['bias']['bias']}" for s in others))
 
     # --- news
     if brief:
