@@ -44,12 +44,38 @@ MULT_MIN, MULT_MAX = 0.3, 3.0
 BLEND_MIN, BLEND_MAX = 0.15, 0.85
 POINTS_PER_EXPECTED_MOVE = 40
 
+# What the trader trades (gear menu) decides how a new prediction is graded:
+#   0dte   - that day's open to its close (the overnight gap has already happened when a 0DTE trade opens)
+#   1-2dte - the previous close to that day's close
+#   weekly - the previous close to the close 5 trading days later
+HORIZONS = {"0dte": {"days": 1, "start": "open"}, "1-2dte": {"days": 1, "start": "prev_close"},
+            "weekly": {"days": 5, "start": "prev_close"}}
+DEFAULT_HORIZON = "1-2dte"  # predictions saved before the setting existed were graded this way
+
+# The technical part of the day score is a learned mix of the three charts' scores. It starts from a
+# mix that suits the trading style and moves toward whichever chart has been the better guide.
+SPANS = ("1d", "5d", "120")
+SPAN_NAMES = {"1d": "1 Day", "5d": "1 Week", "120": "120 Sessions"}
+MIX_START = {"0dte": {"1d": 0.5, "5d": 0.2, "120": 0.3}, "1-2dte": {"1d": 0.4, "5d": 0.3, "120": 0.3},
+             "weekly": {"1d": 0.2, "5d": 0.5, "120": 0.3}}
+STYLE_NAMES = {"0dte": "0DTE", "1-2dte": "1–2 DTE", "weekly": "weekly"}
+MIX_LEARNING_RATE = 0.15
+MIX_MIN, MIX_MAX = 0.05, 0.9
+
 
 # ---------------------------------------------------------------- model
+
+def trade_style() -> str:
+    from . import user_settings
+
+    style = user_settings.get().get("trade_style", DEFAULT_HORIZON)
+    return style if style in HORIZONS else DEFAULT_HORIZON
+
 
 def default_model() -> dict:
     total = settings.weight_news + settings.weight_technicals
     return {
+        "chart_mixes": {h: dict(MIX_START[h]) for h in HORIZONS},  # one learned mix per trading style
         "multipliers": {c.key: {"pos": 1.0, "neg": 1.0} for c in CATEGORIES},
         "tech_multipliers": {k: {"pos": 1.0, "neg": 1.0} for k in TECH_PARTS},
         "blend": {"news": settings.weight_news / total, "technicals": settings.weight_technicals / total},
@@ -66,7 +92,40 @@ def load_model() -> dict:
     tm = model.setdefault("tech_multipliers", {})  # models saved before per-part learning existed
     for k in TECH_PARTS:
         tm.setdefault(k, {"pos": 1.0, "neg": 1.0})
+    mixes = model.setdefault("chart_mixes", {})  # models saved before the chart mix existed
+    for h in HORIZONS:
+        mixes.setdefault(h, dict(MIX_START[h]))
     return model
+
+
+def mix_for(model: dict, style: str | None = None) -> dict:
+    """The learned chart mix for a trading style (the one picked in Settings by default)."""
+    style = style if style in HORIZONS else trade_style()
+    return model.setdefault("chart_mixes", {}).setdefault(style, dict(MIX_START[style]))
+
+
+def mix_weights(model: dict, available, style: str | None = None) -> dict:
+    """The chart mix over the charts that have a score, scaled to add up to 1."""
+    mix = mix_for(model, style)
+    ws = {s: mix.get(s, 0.0) for s in SPANS if s in available}
+    total = sum(ws.values())
+    if total <= 0:
+        return {s: 1.0 / len(ws) for s in ws} if ws else {}
+    return {s: w / total for s, w in ws.items()}
+
+
+def chart_scores(tech_components, tech_raw, model, frame_scores=None) -> dict:
+    """Each chart's technical score: 120 Sessions with the learned per-part weights, 1 Day and 1 Week plain."""
+    out = {"120": tech_score(tech_components, tech_raw, model)}
+    for s, v in (frame_scores or {}).items():
+        if s in ("1d", "5d") and v is not None:
+            out[s] = v
+    return out
+
+
+def mixed_tech(scores: dict, model: dict, style: str | None = None) -> float:
+    w = mix_weights(model, scores, style)
+    return round(max(-100.0, min(100.0, sum(scores[s] * w[s] for s in w))), 1)
 
 
 def tech_score(tech_components: list[dict] | None, raw_score: float, model: dict) -> float:
@@ -77,10 +136,11 @@ def tech_score(tech_components: list[dict] | None, raw_score: float, model: dict
 
 
 def predict(categories: list[dict], tech_raw: float, model: dict,
-            tech_components: list[dict] | None = None) -> tuple[float, float]:
-    """Return (news_score, overall_score) using the model's learned weights."""
+            tech_components: list[dict] | None = None, frame_scores: dict | None = None,
+            style: str | None = None) -> tuple[float, float]:
+    """Return (news_score, overall_score) using the model's learned weights and chart mix."""
     news = scoring.news_composite(categories, model["multipliers"])
-    tech = tech_score(tech_components, tech_raw, model)
+    tech = mixed_tech(chart_scores(tech_components, tech_raw, model, frame_scores), model, style)
     b = model["blend"]
     return news, scoring.overall_score(news, tech, b["news"], b["technicals"])
 
@@ -143,7 +203,9 @@ def make_prediction(brief: dict, tech: dict, model: dict, now: datetime) -> dict
     """A scan's prediction record (not saved)."""
     comps = [{"key": c.get("key") or c["name"], "name": c["name"], "score": c["score"], "weight": c["weight"],
               "detail": c.get("detail", ""), "reasons": c.get("reasons", [])} for c in tech.get("components", [])]
-    news, overall = predict(brief["categories"], tech["score"], model, comps)
+    frames = {s: f["score"] for s, f in (tech.get("frames") or {}).items() if f}
+    news, overall = predict(brief["categories"], tech["score"], model, comps, frames)
+    scores = chart_scores(comps, tech["score"], model, frames)
     vix = tech.get("indicators", {}).get("vix")
     rec = {
         "target_date": target_day(now).isoformat(),
@@ -156,9 +218,12 @@ def make_prediction(brief: dict, tech: dict, model: dict, now: datetime) -> dict
         "tech_components": comps,
         "tech_indicators": {k: tech.get("indicators", {}).get(k) for k in INDICATOR_KEYS},
         "tech_trend": tech.get("trend"),
-        # The 1-day and 1-week charts' own breakdowns at scan time (saved for the record; the overall score
-        # and the learning use the daily one above).
+        # The 1-day and 1-week charts' own breakdowns at scan time.
         "tech_frames": {span: _frame_record(f) for span, f in (tech.get("frames") or {}).items() if f},
+        # The technical score the prediction used: the learned mix of the three charts.
+        "tech_mix_score": mixed_tech(scores, model),
+        "chart_mix": {s: round(w, 4) for s, w in mix_weights(model, scores).items()},
+        "horizon": trade_style(),
         "overall": overall,
         "label": label_for(overall),
         "spy_at_scan": tech.get("price"),
@@ -176,50 +241,74 @@ def actual_score(return_pct: float, expected_move_pct: float | None) -> float:
     return round(max(-100.0, min(100.0, return_pct / em * POINTS_PER_EXPECTED_MOVE)), 1)
 
 
-def grade(rec: dict, spy: pd.DataFrame) -> dict | None:
-    """Fill in the outcome if the target day's close is available."""
+def horizon_of(rec: dict) -> str:
+    h = rec.get("horizon")
+    return h if h in HORIZONS else DEFAULT_HORIZON
+
+
+def grade(rec: dict, spy: pd.DataFrame, now: datetime | None = None) -> dict | None:
+    """The outcome, once the prediction's whole horizon has finished (else None)."""
+    h = HORIZONS[horizon_of(rec)]
     closes = spy["Close"]
     idx = [d.date().isoformat() for d in closes.index]
     if rec["target_date"] not in idx:
         return None
     i = idx.index(rec["target_date"])
-    if i == 0:
+    end = i + h["days"] - 1
+    if i == 0 or end >= len(idx):
         return None
-    return _outcome(rec, float(closes.iloc[i]), float(closes.iloc[i - 1]))
+    if now is not None and not _day_complete(idx[end], now):
+        return None
+    start = float(spy["Open"].iloc[i]) if h["start"] == "open" else float(closes.iloc[i - 1])
+    return _outcome(rec, float(closes.iloc[end]), start, idx[end])
 
 
-def _outcome(rec: dict, close: float, prev: float) -> dict:
-    ret = (close / prev - 1) * 100
-    act = actual_score(ret, rec.get("expected_move_pct"))
+def _outcome(rec: dict, close: float, start: float, end_date: str | None = None) -> dict:
+    hz = horizon_of(rec)
+    h = HORIZONS[hz]
+    ret = (close / start - 1) * 100
+    em = (rec.get("expected_move_pct") or 1.0) * math.sqrt(h["days"])  # a week's normal move is ~sqrt(5) days'
+    act = actual_score(ret, em)
     pred = rec["overall"]
     if abs(pred) < 20:
         hit = abs(act) < 20
     else:
         hit = (pred > 0) == (ret > 0)
-    return {"close": round(close, 2), "prev_close": round(prev, 2), "return_pct": round(ret, 2),
+    # "prev_close" holds the starting price (the open for 0DTE), kept under that name for older screens.
+    return {"close": round(close, 2), "prev_close": round(start, 2), "return_pct": round(ret, 2),
             "actual_score": act, "actual_label": label_for(act), "error": round(act - pred, 1),
-            "direction_hit": hit}
+            "direction_hit": hit, "horizon": hz, "start": h["start"], "days": h["days"],
+            "end_date": end_date or rec["target_date"]}
 
 
 def preview(rec: dict, spy: pd.DataFrame, quote: dict | None, model: dict, now: datetime | None = None) -> dict | None:
     """For a day still waiting for the close: the grade it would get, and what the model would learn,
     if SPY closed at the latest price. Nothing is saved; the real grade comes after 4:15 PM ET."""
     now = now or datetime.now(ET)
+    h = HORIZONS[horizon_of(rec)]
     day = pd.Timestamp(rec["target_date"])
     before = spy[spy.index < day]
     if before.empty:
         return None
     prev = float(before["Close"].iloc[-1])
     qtime = datetime.fromisoformat(quote["time"]) if quote and quote.get("time") else None
-    if day in spy.index:
-        price, source = float(spy.loc[day, "Close"]), "regular"
-        if now.date().isoformat() == rec["target_date"] and (now.hour, now.minute) >= (16, 0):
-            source = "closed"  # today's close, official once Yahoo settles it at 4:15 PM ET
+    today = now.date().isoformat()
+    after = spy[(spy.index >= day) & (spy.index <= pd.Timestamp(today))]
+    if h["start"] == "open":  # 0DTE: from that day's open, so nothing to show before the open
+        if day not in spy.index:
+            return None
+        start, price, source = float(spy.loc[day, "Open"]), float(spy.loc[day, "Close"]), "regular"
+    elif len(after):
+        start, price, source = prev, float(after["Close"].iloc[-1]), "regular"
     elif qtime and qtime.date().isoformat() == rec["target_date"] and quote.get("session") == "pre-market":
-        price, source = float(quote["price"]), "pre-market"
+        start, price, source = prev, float(quote["price"]), "pre-market"
     else:
         return None  # the day hasn't started trading yet
-    out = _outcome(rec, price, prev)
+    if source == "regular" and after.index[-1].date().isoformat() == today and (now.hour, now.minute) >= (16, 0):
+        source = "closed"  # today's close, official once Yahoo settles it at 4:15 PM ET
+    out = _outcome(rec, price, start, after.index[-1].date().isoformat() if len(after) else rec["target_date"])
+    if h["days"] > 1:
+        out["days_done"] = len(after)
     trial = copy.deepcopy(model)
     changes = learn({**rec, "outcome": out}, trial)
     as_of = qtime.isoformat() if qtime and qtime.date().isoformat() == rec["target_date"] else now.isoformat()
@@ -297,8 +386,11 @@ def learn(rec: dict, model: dict) -> list[dict]:
     out = rec["outcome"]
     comps = rec.get("tech_components") or []
     raw_tech = rec.get("tech_raw", rec["tech_score"])
-    news, pred = predict(rec["categories"], raw_tech, model, comps)  # what today's model would say
-    tech = tech_score(comps, raw_tech, model)
+    frames = {s: f["score"] for s, f in (rec.get("tech_frames") or {}).items() if f}
+    style = horizon_of(rec)  # the chart mix learned for the way this prediction was graded
+    news, pred = predict(rec["categories"], raw_tech, model, comps, frames, style)  # what today's model would say
+    scores = chart_scores(comps, raw_tech, model, frames)
+    tech = mixed_tech(scores, model, style)
     err = out["actual_score"] - pred
     e = err / 100.0
     breakdown = scoring.news_breakdown(rec["categories"], model["multipliers"])
@@ -321,6 +413,8 @@ def learn(rec: dict, model: dict) -> list[dict]:
     for c in comps:
         if c["score"] != 0 and c["weight"] > 0 and c["key"] in model["tech_multipliers"]:
             side = "pos" if c["score"] > 0 else "neg"
+            # (Not scaled by the 120 Sessions share of the chart mix: the parts keep learning at full speed
+            # even when the mix leans on the intraday charts.)
             tgrads[(c["key"], side)] = (c["score"] / 100.0) * tbreak["weights"][c["key"]] * blend["technicals"] * damp
     norm = NLMS_EPS + sum(g * g for g in grads.values()) + sum(g * g for g in tgrads.values())
     for c in rec["categories"]:
@@ -367,6 +461,28 @@ def learn(rec: dict, model: dict) -> list[dict]:
                         f"count {'more' if stronger else 'less'} next time.",
             })
 
+    # The chart mix: move weight toward the charts that pointed the right way (only when there's a choice).
+    if len(scores) >= 2:
+        mix = mix_for(model, style)
+        before = {s: mix.get(s, 0.0) for s in scores}
+        pool = sum(before.values()) or 1.0
+        raw = {s: max(0.02, before[s] / pool + MIX_LEARNING_RATE * e * (scores[s] / 100.0)) for s in scores}
+        total = sum(raw.values())
+        new = {s: min(MIX_MAX, max(MIX_MIN, raw[s] / total)) for s in scores}
+        total = sum(new.values())
+        new = {s: new[s] / total * pool for s in scores}  # charts without a score keep their share
+        moved = max(abs(new[s] - before[s]) for s in scores)
+        if moved >= 0.001:
+            for s_ in scores:
+                mix[s_] = round(new[s_], 4)
+            best = max(scores, key=lambda s_: new[s_] - before[s_])
+            changes.append({
+                "key": "chart_mix", "side": best, "style": style, "old": round(before[best], 3), "new": round(new[best], 3),
+                "text": f"Chart mix for {STYLE_NAMES[style]}: " + ", ".join(f"{SPAN_NAMES[s_]} {before[s_] * 100:.0f}% → {new[s_] * 100:.0f}%"
+                                                   for s_ in SPANS if s_ in scores)
+                        + f" (the {SPAN_NAMES[best]} chart was the better guide this time).",
+            })
+
     # news vs technicals: move weight toward whichever pointed the right way
     raw_n = blend["news"] + BLEND_LEARNING_RATE * e * (news / 100.0)
     raw_t = blend["technicals"] + BLEND_LEARNING_RATE * e * (tech / 100.0)
@@ -405,7 +521,7 @@ def update(spy: pd.DataFrame, data_is_real: bool, now: datetime | None = None) -
     model = load_model()
     n = 0
     for rec in sorted(pending, key=lambda p: p["target_date"]):
-        outcome = grade(rec, spy)
+        outcome = grade(rec, spy, now)
         if outcome is None:
             continue
         rec["outcome"] = outcome
@@ -491,4 +607,5 @@ def history_payload() -> dict:
     return {"predictions": preds, "model": model, "stats": stats(preds),
             "categories": [{"key": c.key, "name": c.name} for c in CATEGORIES],
             "tech_parts": [{"key": k, "name": n} for k, n in TECH_PARTS.items()],
+            "trade_style": trade_style(), "style_names": STYLE_NAMES,
             "demo": settings.demo_mode}

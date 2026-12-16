@@ -26,6 +26,11 @@ TIMEZONES = {
     "Pacific/Honolulu": "Hawaii Time (Honolulu)",
 }
 QUICK_CHOICES = (0, 5, 10, 15, 30, 60)
+TRADE_STYLES = {  # how a new prediction is graded (see learning.HORIZONS)
+    "0dte": "0DTE – graded on that day's open-to-close move",
+    "1-2dte": "1–2 DTE – graded on the close-to-close move",
+    "weekly": "Weekly (3–7 DTE) – graded on the move over 5 trading days",
+}
 # What the SPY charts show (chart gear menu). "type" is candles or line; the rest are on/off.
 CHART_DEFAULTS = {
     "type": "candles",
@@ -54,6 +59,7 @@ def defaults() -> dict:
         "scan_on_start": settings.scan_on_start,
         "quick_update_minutes": int(settings.quick_update_minutes),
         "ai_thinking": settings.ollama_think in {"on", "true"},
+        "trade_style": "1-2dte",
         "chart": dict(CHART_DEFAULTS),
     }
 
@@ -78,7 +84,7 @@ def public(values: dict | None = None) -> dict:
     v = values or get()
     return {**v,
             "auto_scan_time_local": _convert(v["auto_scan_time_et"], ET, ZoneInfo(v["timezone"])),
-            "timezones": TIMEZONES, "quick_choices": list(QUICK_CHOICES)}
+            "timezones": TIMEZONES, "quick_choices": list(QUICK_CHOICES), "trade_styles": TRADE_STYLES}
 
 
 def update(changes: dict) -> dict:
@@ -95,6 +101,10 @@ def update(changes: dict) -> dict:
     for key in ("auto_scan_enabled", "scan_on_start", "ai_thinking"):
         if key in changes:
             v[key] = bool(changes[key])
+    if "trade_style" in changes:
+        if changes["trade_style"] not in TRADE_STYLES:
+            raise ValueError("unknown trading style")
+        v["trade_style"] = changes["trade_style"]
     if "quick_update_minutes" in changes:
         n = int(changes["quick_update_minutes"])
         if n not in QUICK_CHOICES:

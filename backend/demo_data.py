@@ -128,15 +128,27 @@ def demo_learning_history(days: int = 250, seed: int = 3):
                      for c in cats}
         true_news = learning.scoring.news_composite(
             [{**c, "score": int(np.clip(true_mult[c["key"]], -100, 100))} for c in cats])
-        true_score = 0.6 * true_news + 0.4 * true_tech + rng.normal(0, 18)
+        day_noise = rng.normal(0, 18)  # what neither the news nor the daily chart can see
+        true_score = 0.6 * true_news + 0.4 * true_tech + day_noise
         em = float(rng.uniform(0.7, 1.2))
         ret = true_score / learning.POINTS_PER_EXPECTED_MOVE * em
         prev, price = price, price * (1 + ret / 100)
-        news, overall = learning.predict(cats, tech, model, comps)
+        # Simulated 1-day and 1-week chart scores: in this simulated market the 1-day chart reads the day
+        # fairly well and the 1-week chart barely at all, so the chart mix learns to favour 1 Day.
+        # (The 1-day chart picks up part of the day's move the news and daily chart miss.)
+        frames = {"1d": round(float(np.clip(1.5 * day_noise + rng.normal(0, 25), -100, 100)), 1),
+                  "5d": round(float(np.clip(0.3 * day_noise + rng.normal(0, 40), -100, 100)), 1)}
+        news, overall = learning.predict(cats, tech, model, comps, frames, "1-2dte")
+        scores = learning.chart_scores(comps, tech, model, frames)
         rec = {"target_date": day.isoformat(), "scanned_at": f"{day.isoformat()}T08:45:00-05:00",
                "categories": cats, "news_score": news, "tech_score": learning.tech_score(comps, tech, model),
                "tech_raw": tech, "tech_components": comps,
                "tech_indicators": {"rsi14": round(50 + comps[1]["score"] / 4, 1), "vix": round(16 - comps[4]["score"] / 10, 1)},
+               "tech_frames": {s_: {"score": v, "label": learning.label_for(v), "trend": None, "components": [],
+                                    "indicators": {}} for s_, v in frames.items()},
+               "tech_mix_score": learning.mixed_tech(scores, model, "1-2dte"),
+               "chart_mix": {s_: round(w, 4) for s_, w in learning.mix_weights(model, scores, "1-2dte").items()},
+               "horizon": "1-2dte",
                "overall": overall,
                "label": learning.label_for(overall), "spy_at_scan": round(prev, 2), "expected_move_pct": round(em, 3),
                "learned": True}
@@ -148,25 +160,15 @@ def demo_learning_history(days: int = 250, seed: int = 3):
         rec["adjustments"] = learning.learn(rec, model)
         preds.append(rec)
 
-    # Simulated 1-day and 1-week chart scores, graded the way real ones are: the 1-day reading against
-    # that day, the 1-week reading against the next 5 trading days.
+    # Grade each chart's score the way real ones are: the 1-day reading against that day, the 1-week
+    # reading against the next 5 trading days.
     import pandas as pd
 
     closes = [preds[0]["outcome"]["prev_close"]] + [p["outcome"]["close"] for p in preds]
     idx = [pd.Timestamp(dates[-1]) - pd.Timedelta(days=1)] + [pd.Timestamp(p["target_date"]) for p in preds]
     spy = pd.DataFrame({"Close": closes}, index=pd.DatetimeIndex(idx))
     now = datetime.now(ET)
-    for k, rec in enumerate(preds):
-        em = rec["expected_move_pct"]
-        end = min(k + 5, len(closes) - 1)
-        ret5 = (closes[end] / closes[k] - 1) * 100
-        act5 = ret5 / (em * 5 ** 0.5) * learning.POINTS_PER_EXPECTED_MOVE
-        rec["tech_frames"] = {
-            "1d": {"score": round(float(np.clip(0.5 * rec["outcome"]["actual_score"] + rng.normal(0, 30), -100, 100)), 1),
-                   "label": None, "trend": None, "components": [], "indicators": {}},
-            "5d": {"score": round(float(np.clip(0.7 * act5 + rng.normal(0, 30), -100, 100)), 1),
-                   "label": None, "trend": None, "components": [], "indicators": {}},
-        }
+    for rec in preds:
         learning.grade_charts(rec, spy, now)
     return preds, model
 

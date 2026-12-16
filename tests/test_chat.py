@@ -168,7 +168,19 @@ def test_dashboard_toggle_period_is_the_day_score_the_ai_explains():
     text = chat.snapshot(d, None, "dashboard", "", "1d")
     on_screen = text.index("Overall day score ON SCREEN (1 Day")
     assert "+6 (Neutral)" in text[on_screen:on_screen + 80]
-    assert on_screen < text.index("120 Sessions version (NOT on screen")
-    # the 120 Sessions toggle keeps the daily score as the one on screen
+    assert on_screen < text.index("Learned-mix version (NOT on screen")
+    # the 120 Sessions toggle uses the daily chart's own day score
     text = chat.snapshot(d, None, "dashboard", "", "120")
-    assert "Overall day score ON SCREEN (120 Sessions time period): +12" in text
+    assert "Overall day score ON SCREEN (120 Sessions (daily bars) time period): +12" in text
+
+
+def test_the_learned_mix_is_the_default_dashboard_view_and_is_explained():
+    d = dashboard()
+    d["overall"].update(chart_mix={"1d": 0.5, "5d": 0.2, "120": 0.3}, trade_style="0dte")
+    d["views"] = {"mix": {"chart_scores": {"1d": 40.0, "5d": -10.0, "120": -20.0}}}
+    for chart in (None, "mix"):
+        text = chat.snapshot(d, None, "dashboard", "", chart)
+        assert "Overall day score ON SCREEN (learned chart mix): +12" in text
+        assert "1 Day +40 x 50% + 1 Week -10 x 20% + 120 Sessions -20 x 30%" in text
+        assert "0DTE (that day's open-to-close move)" in text
+    assert "1 Day 50%" not in chat.HOW_SCORES_WORK and "LEARNED CHART MIX" in chat.HOW_SCORES_WORK
