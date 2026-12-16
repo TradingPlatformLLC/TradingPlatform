@@ -206,3 +206,25 @@ def test_prediction_saves_each_charts_breakdown():
     assert set(saved["tech_frames"]) == {"1d"} and saved["tech_frames"]["1d"]["score"] == 12.0
     assert saved["tech_frames"]["1d"]["components"][0]["reasons"][0].startswith("Price is below")
     assert saved["tech_frames"]["1d"]["indicators"]["rsi14"] == 55.0 and rec["tech_raw"] == -10.0
+
+
+def test_each_chart_score_is_graded_at_its_own_horizon():
+    comp = {"key": "trend", "name": "Trend", "score": -40.0, "weight": 0.3, "detail": ""}
+    frames = {"1d": {"score": 30.0, "components": [comp]}, "5d": {"score": -50.0, "components": [comp]}}
+    tech = {"score": -10.0, "price": 600.0, "indicators": {"vix": 15.87}, "components": [comp], "frames": frames}
+    learning.record_prediction({"categories": cats(geopolitics=-30)}, tech, learning.load_model(),
+                               now=datetime.fromisoformat("2026-12-14T08:45:00").replace(tzinfo=ET))
+    days = pd.bdate_range("2026-12-11", periods=7)  # Fri 12-11 ... Mon 12-21
+    closes = [600, 603, 601, 598, 595, 590, 588]   # up on 12-14, then down all week
+    spy = pd.DataFrame({"Close": closes, "Open": closes, "High": closes, "Low": closes, "Volume": 1}, index=days)
+
+    learning.update(spy, data_is_real=True, now=datetime(2026, 12, 15, 9, 0, tzinfo=ET))
+    g = storage.load("predictions")[0]["chart_grades"]
+    assert g["1d"]["hit"] and g["1d"]["return_pct"] == 0.5  # bullish 1-day reading, SPY rose that day
+    assert "120" in g and "5d" not in g                       # the week isn't over yet
+    learning.update(spy, data_is_real=True, now=datetime(2026, 12, 18, 17, 0, tzinfo=ET))
+    g = storage.load("predictions")[0]["chart_grades"]
+    assert g["5d"]["end_date"] == "2026-12-18" and g["5d"]["hit"]  # bearish week call, SPY fell 12-11 -> 12-18
+    assert g["5d"]["return_pct"] == round((590 / 600 - 1) * 100, 2)
+    st = learning.stats(storage.load("predictions"))["charts"]
+    assert st["5d"]["count"] == 1 and st["1d"]["hit_rate"] == 100.0

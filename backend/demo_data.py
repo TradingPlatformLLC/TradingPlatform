@@ -147,6 +147,27 @@ def demo_learning_history(days: int = 250, seed: int = 3):
                           "direction_hit": (abs(act) < 20) if abs(overall) < 20 else ((overall > 0) == (ret > 0))}
         rec["adjustments"] = learning.learn(rec, model)
         preds.append(rec)
+
+    # Simulated 1-day and 1-week chart scores, graded the way real ones are: the 1-day reading against
+    # that day, the 1-week reading against the next 5 trading days.
+    import pandas as pd
+
+    closes = [preds[0]["outcome"]["prev_close"]] + [p["outcome"]["close"] for p in preds]
+    idx = [pd.Timestamp(dates[-1]) - pd.Timedelta(days=1)] + [pd.Timestamp(p["target_date"]) for p in preds]
+    spy = pd.DataFrame({"Close": closes}, index=pd.DatetimeIndex(idx))
+    now = datetime.now(ET)
+    for k, rec in enumerate(preds):
+        em = rec["expected_move_pct"]
+        end = min(k + 5, len(closes) - 1)
+        ret5 = (closes[end] / closes[k] - 1) * 100
+        act5 = ret5 / (em * 5 ** 0.5) * learning.POINTS_PER_EXPECTED_MOVE
+        rec["tech_frames"] = {
+            "1d": {"score": round(float(np.clip(0.5 * rec["outcome"]["actual_score"] + rng.normal(0, 30), -100, 100)), 1),
+                   "label": None, "trend": None, "components": [], "indicators": {}},
+            "5d": {"score": round(float(np.clip(0.7 * act5 + rng.normal(0, 30), -100, 100)), 1),
+                   "label": None, "trend": None, "components": [], "indicators": {}},
+        }
+        learning.grade_charts(rec, spy, now)
     return preds, model
 
 

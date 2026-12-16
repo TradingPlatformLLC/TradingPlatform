@@ -237,7 +237,13 @@ def snapshot(dash: dict, history: dict | None, page: str, asked: str = "", chart
         m, st = history["model"], history.get("stats") or {}
         out.append(f"\n## Learning ({m.get('updates', 0)} graded days)")
         if st:
-            out.append("Accuracy stats: " + json.dumps(st, default=str)[:600])
+            out.append("Accuracy stats (overall day score): "
+                       + json.dumps({k: v for k, v in st.items() if k != "charts"}, default=str)[:600])
+            for span, c in (st.get("charts") or {}).items():
+                out.append(f"Chart score accuracy, {CHARTS.get(span, span)} graded vs "
+                           f"{'that day' if c['days'] == 1 else 'the next %d trading days' % c['days']}: "
+                           + (f"{c['hit_rate']}% right ({c['hits']}/{c['count']}), avg error {c['mean_abs_error']} pts"
+                              if c["count"] else "no graded days yet") + f", {c['pending']} waiting")
         tm = m.get("tech_multipliers", {})
         if tm:
             out.append("Chart part multipliers: " + "; ".join(f"{k} {_mult_text(v)}" for k, v in tm.items()))

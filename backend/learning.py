@@ -226,6 +226,65 @@ def preview(rec: dict, spy: pd.DataFrame, quote: dict | None, model: dict, now: 
     return {**out, "price": out["close"], "source": source, "as_of": as_of, "adjustments": changes}
 
 
+# Each chart's technical score is also graded on its own, against the move it is really about:
+# the 1-day and daily (120-session) readings against that day's close, the 1-week reading against
+# the next 5 trading days (so its grade arrives a week later). These grades don't feed the learning.
+CHART_HORIZONS = {"1d": 1, "5d": 5, "120": 1}
+
+
+def chart_score(rec: dict, span: str) -> float | None:
+    if span == "120":
+        return rec.get("tech_score")
+    f = (rec.get("tech_frames") or {}).get(span)
+    return f["score"] if f else None
+
+
+def _hit(pred: float, act: float, ret: float) -> bool:
+    return abs(act) < 20 if abs(pred) < 20 else (pred > 0) == (ret > 0)
+
+
+def grade_charts(rec: dict, spy: pd.DataFrame, now: datetime) -> bool:
+    """Fill in rec["chart_grades"] for every chart score whose horizon has finished. Returns True if
+    anything new was graded."""
+    grades = rec.setdefault("chart_grades", {})
+    idx = [d.date().isoformat() for d in spy.index]
+    if rec["target_date"] not in idx:
+        return False
+    i = idx.index(rec["target_date"])
+    if i == 0:
+        return False
+    changed = False
+    for span, days in CHART_HORIZONS.items():
+        score = chart_score(rec, span)
+        if span in grades or score is None or i + days - 1 >= len(idx):
+            continue
+        end = idx[i + days - 1]
+        if not _day_complete(end, now):
+            continue
+        prev, close = float(spy["Close"].iloc[i - 1]), float(spy["Close"].iloc[i + days - 1])
+        ret = (close / prev - 1) * 100
+        em = (rec.get("expected_move_pct") or 1.0) * math.sqrt(days)  # a week's normal move is ~sqrt(5) days'
+        act = round(max(-100.0, min(100.0, ret / em * POINTS_PER_EXPECTED_MOVE)), 1)
+        grades[span] = {"score": score, "days": days, "end_date": end, "return_pct": round(ret, 2),
+                        "actual_score": act, "error": round(act - score, 1), "hit": _hit(score, act, ret)}
+        changed = True
+    return changed
+
+
+def chart_stats(preds: list[dict]) -> dict:
+    out = {}
+    for span, days in CHART_HORIZONS.items():
+        rows = [p["chart_grades"][span] for p in preds if span in (p.get("chart_grades") or {})]
+        waiting = sum(1 for p in preds if chart_score(p, span) is not None and span not in (p.get("chart_grades") or {}))
+        hits = sum(1 for g in rows if g["hit"])
+        last = rows[-20:]
+        out[span] = {"days": days, "count": len(rows), "pending": waiting, "hits": hits,
+                     "hit_rate": round(hits / len(rows) * 100, 1) if rows else None,
+                     "mean_abs_error": round(sum(abs(g["error"]) for g in rows) / len(rows), 1) if rows else None,
+                     "last20_hit_rate": round(sum(1 for g in last if g["hit"]) / len(last) * 100, 1) if last else None}
+    return out
+
+
 def _day_complete(target: str, now: datetime) -> bool:
     d = date.fromisoformat(target)
     return d < now.date() or (d == now.date() and (now.hour, now.minute) >= (16, 15))
@@ -333,8 +392,15 @@ def update(spy: pd.DataFrame, data_is_real: bool, now: datetime | None = None) -
         return 0  # never grade against sample data
     now = now or datetime.now(ET)
     preds = storage.load(PRED_KEY, [])
+    # Chart grades (including the 1-week ones that finish days after the day itself was graded).
+    charts_changed = False
+    for p in preds:
+        if p.get("outcome") or _day_complete(p["target_date"], now):
+            charts_changed |= grade_charts(p, spy, now)
     pending = [p for p in preds if not p["outcome"] and _day_complete(p["target_date"], now)]
     if not pending:
+        if charts_changed:
+            storage.save(PRED_KEY, preds)
         return 0
     model = load_model()
     n = 0
@@ -347,8 +413,9 @@ def update(spy: pd.DataFrame, data_is_real: bool, now: datetime | None = None) -
         rec["learned"] = True
         n += 1
     if n:
-        storage.save(PRED_KEY, preds)
         storage.save(MODEL_KEY, model)
+    if n or charts_changed:
+        storage.save(PRED_KEY, preds)
     return n
 
 
@@ -372,7 +439,7 @@ def stats(preds: list[dict]) -> dict:
                 "direction_hits": hits}
 
     out = {"all": summarize(graded), "last20": summarize(graded[-20:]),
-           "pending": len(preds) - len(graded), "total": len(preds)}
+           "pending": len(preds) - len(graded), "total": len(preds), "charts": chart_stats(preds)}
     if len(graded) >= 10:  # is the model improving? compare first and second half
         half = len(graded) // 2
         out["first_half"], out["second_half"] = summarize(graded[:half]), summarize(graded[half:])
