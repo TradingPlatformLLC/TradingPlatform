@@ -1067,12 +1067,13 @@ function renderHistoryTab(h) {
   predRegistry.clear();
   const tfCell = (p) => `<td class="tf-scores">${["1d", "5d", "120"].map((s) => {
     const sc = s === "120" ? p.tech_score : p.tech_frames?.[s]?.score;
+    const late = s !== "120" ? lateNote(p.tech_frames?.[s]) : "";
     const g = p.chart_grades?.[s];
     const mark = g ? `<sup class="hit ${g.hit ? "yes" : "no"}">${g.hit ? "✓" : "✗"}</sup>` : "";
     const tip = g ? `${FRAME_INFO[s].name}: ${signed(sc)} vs actual ${signed(g.actual_score)} over ${g.days === 1 ? "the day" : `${g.days} days`} (SPY ${g.return_pct >= 0 ? "+" : ""}${fmt(g.return_pct, 2)}%) – ${g.hit ? "right" : "wrong"}`
-      : `${FRAME_INFO[s].name} chart${sc != null ? " – not graded yet"
+      : `${FRAME_INFO[s].name} chart${late ? ` – ${late}` : sc != null ? " – not graded yet"
         : ` – not saved for this day${p.tech_frames_missing?.[s] ? `: ${p.tech_frames_missing[s]}` : ""}`}`;
-    return `<span title="${esc(tip)}">${sc == null ? "<span class='muted'>–</span>" : `<span class="${tone(sc)}-text">${signed(sc)}</span>${mark}`}</span>`;
+    return `<span title="${esc(tip)}">${sc == null ? "<span class='muted'>–</span>" : `<span class="${tone(sc)}-text">${signed(sc)}</span>${mark}${late ? "<sup class='muted'>*</sup>" : ""}`}</span>`;
   }).join("")}</td>`;
   $("predTable").innerHTML = `<tr><th>Day</th><th>Prediction</th><th title="Technical score on the 1 Day, 1 Week and 120 Sessions charts at scan time">Chart scores 1D · 1W · 120</th><th>SPY move</th><th>Actual</th><th>Error</th><th>Call</th></tr>` +
     (h.predictions.slice().reverse().slice(0, state.showAllPreds ? undefined : 60).map((p) => {
@@ -1140,7 +1141,8 @@ function techFramesHtml(p, span) {
     : p.tech_frames?.[span] ? frameBreakdownHtml(p.tech_frames[span])
     : `<p class="muted small">The ${FRAME_INFO[span].name} breakdown wasn't saved for this day${p.tech_frames_missing?.[span]
       ? ` (${esc(p.tech_frames_missing[span])} at scan time)` : " (predictions save it from the update that added it)"}.</p>`;
-  return `<div class="frame-tabs">${tabs}</div><div class="muted small">${FRAME_INFO[span].name} chart · ${FRAME_INFO[span].bars}${span === "120" ? " – the score used in the prediction and the learning" : ""}</div>${chartGradeHtml(p, span)}${body}`;
+  const late = span !== "120" ? lateNote(p.tech_frames?.[span]) : "";
+  return `<div class="frame-tabs">${tabs}</div><div class="muted small">${FRAME_INFO[span].name} chart · ${FRAME_INFO[span].bars}${span === "120" ? " – the score used in the prediction and the learning" : ""}</div>${late ? `<div class="muted small">Not in the first scan: ${esc(late)}.</div>` : ""}${chartGradeHtml(p, span)}${body}`;
 }
 
 function techBreakdownHtml(p) {
@@ -1157,6 +1159,14 @@ function techBreakdownHtml(p) {
       ${c.detail ? `<div class="muted small">${esc(c.detail)}</div>` : ""}</td>
       <td><strong class="${tone(c.score)}-text">${signed(c.score)}</strong></td></tr>`).join("")}</table>
     ${ind ? `<div class="muted small" style="margin-top:6px">${esc(ind)}</div>` : ""}`;
+}
+
+/* A chart score the first scan of the day couldn't save, filled in by a later scan that day. */
+function lateNote(f) {
+  if (!f?.added_at) return "";
+  return f.added_after_open
+    ? `added by the ${fmtTime(f.added_at)} scan, after the open – shown only, not graded or learned from`
+    : `added by the ${fmtTime(f.added_at)} scan (before the open)`;
 }
 
 function timingHtml(p) {
@@ -1284,6 +1294,7 @@ function renderScan(s) {
     $("scanFill").style.width = "100%";
     $("scanMsg").textContent = `✓ Scan finished${at ? ` at ${at}` : ""}${dur} – ` + (s.history_kept_from
       ? `dashboard and scores are updated. Score History keeps today's first scan (${fmtTime(s.history_kept_from)})`
+        + (s.filled?.length ? ` and added the ${s.filled.map((x) => FRAME_INFO[x].name).join(" and ")} score it was missing` : "")
       : "dashboard, scores and history are updated") + timingText(s.timing);
   } else if (s.status === "failed") {
     $("scanMsg").textContent = "✕ Scan failed – see the message above";

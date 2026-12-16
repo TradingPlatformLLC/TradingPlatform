@@ -214,12 +214,37 @@ def record_prediction(brief: dict, tech: dict, model: dict, now: datetime | None
     # weekend before is a stand-in until then; later scans that day (and quick updates) only refresh
     # the screen, so the history grades what you saw when you first planned the day.
     if existing and (existing.get("outcome") or made_on_target_day(existing)):
-        return {**existing, "kept": True}
+        filled = [] if existing.get("outcome") else _fill_missing_frames(existing, rec)
+        if filled:
+            storage.save(PRED_KEY, preds)
+        return {**existing, "kept": True, "filled": filled}
     preds = [p for p in preds if p is not existing]
     preds.append(rec)
     preds.sort(key=lambda p: p["target_date"])
     storage.save(PRED_KEY, preds[-500:])
     return rec
+
+
+def _fill_missing_frames(kept: dict, later: dict) -> list[str]:
+    """A chart score the day's first scan couldn't save (e.g. Yahoo sent no 1-minute data) is filled
+    in by the next scan that gets it. The rest of the prediction stays as it was. A score added after
+    the open saw part of the day already, so it is shown but not graded or learned from."""
+    frames = kept.setdefault("tech_frames", {})
+    added = []
+    for span in ("1d", "5d"):
+        f = (later.get("tech_frames") or {}).get(span)
+        if frames.get(span) or not f:
+            continue
+        frames[span] = {**f, "added_at": later["scanned_at"],
+                        "added_after_open": scan_timing(later)["kind"] == "after-open"}
+        (kept.get("tech_frames_missing") or {}).pop(span, None)
+        added.append(span)
+    return added
+
+
+def _usable_frame(f: dict | None) -> bool:
+    """A chart score that can be graded and learned from (not one filled in after the open)."""
+    return bool(f) and not f.get("added_after_open")
 
 
 def _frame_record(f: dict) -> dict:
@@ -391,7 +416,7 @@ def chart_score(rec: dict, span: str) -> float | None:
     if span == "120":
         return rec.get("tech_score")
     f = (rec.get("tech_frames") or {}).get(span)
-    return f["score"] if f else None
+    return f["score"] if _usable_frame(f) else None
 
 
 def _hit(pred: float, act: float, ret: float) -> bool:
@@ -452,7 +477,7 @@ def learn(rec: dict, model: dict) -> list[dict]:
     out = rec["outcome"]
     comps = rec.get("tech_components") or []
     raw_tech = rec.get("tech_raw", rec["tech_score"])
-    frames = {s: f["score"] for s, f in (rec.get("tech_frames") or {}).items() if f}
+    frames = {s: f["score"] for s, f in (rec.get("tech_frames") or {}).items() if _usable_frame(f)}
     style = horizon_of(rec)  # the chart mix learned for the way this prediction was graded
     news, pred = predict(rec["categories"], raw_tech, model, comps, frames, style)  # what today's model would say
     scores = chart_scores(comps, raw_tech, model, frames)

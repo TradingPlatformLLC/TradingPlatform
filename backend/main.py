@@ -290,7 +290,7 @@ async def run_scan_job(trigger: str = "manual") -> None:
     if scan_state["running"]:
         return
     scan_state.update(running=True, status="running", step=0, total=0, message="Starting scan", error=None,
-                      trigger=trigger, history_kept_from=None, timing=None,
+                      trigger=trigger, history_kept_from=None, timing=None, filled=[],
                       started_at=datetime.now(ET).isoformat(), finished_at=None)
 
     def progress(step: int, total: int, message: str) -> None:
@@ -330,6 +330,7 @@ async def run_scan_job(trigger: str = "manual") -> None:
             rec = await asyncio.to_thread(save_scan_results, brief, tech)
             if rec and rec.get("kept"):
                 scan_state["history_kept_from"] = rec.get("scanned_at")
+                scan_state["filled"] = rec.get("filled") or []  # chart scores the first scan was missing
         scan_state.update(step=scan_state["total"] or 1, total=scan_state["total"] or 1,
                           message="Scan finished", status="done")
     except Exception as exc:

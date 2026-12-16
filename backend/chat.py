@@ -154,7 +154,10 @@ def _prediction_detail(p: dict, names: dict) -> list[str]:
     if not p.get("tech_components"):
         out.append("- The chart-part breakdown wasn't saved for this day.")
     for span, f in (p.get("tech_frames") or {}).items():
-        out.append(f"- {CHARTS.get(span, span)} chart score then: {_signed(f['score'])} ("
+        late = (f" [missing from the first scan; added by the {f['added_at'][11:16]} scan"
+                + (", AFTER the open, so not graded or learned from]" if f.get("added_after_open") else "]")
+                if f.get("added_at") else "")
+        out.append(f"- {CHARTS.get(span, span)} chart score then{late}: {_signed(f['score'])} ("
                    + ", ".join(f"{c['name'].split(' (')[0]} {_signed(c['score'])}" for c in f["components"]) + ")")
     if p.get("tech_indicators"):
         out.append("Indicators then: " + ", ".join(f"{k} {v}" for k, v in p["tech_indicators"].items() if v is not None))

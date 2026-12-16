@@ -370,3 +370,42 @@ def test_news_after_the_scan_is_logged_by_phase():
     assert learning.log_later_news(watch, now) == 0      # not logged twice
     later = storage.load("predictions")[0]["later_news"]
     assert [(n["title"], n["phase"]) for n in later] == [("Pre-market headline", "before-open"), ("Midday shock", "session")]
+
+
+def _tech_with(frames):
+    comp = {"key": "trend", "name": "Trend (moving averages)", "score": -40.0, "weight": 0.3, "detail": "", "reasons": []}
+    full = {s: {"score": v, "label": "x", "trend": "y", "price": 600.0, "as_of": "t", "components": [comp],
+                "indicators": {}} if v is not None else None for s, v in frames.items()}
+    return {"score": -10.0, "price": 600.0, "indicators": {"vix": 15.87}, "components": [comp], "frames": full,
+            "frames_missing": {s: "Yahoo sent no 1-minute data" for s, v in frames.items() if v is None}}
+
+
+def scan_at(when, frames, **scores):
+    return learning.record_prediction({"categories": cats(**scores)}, _tech_with(frames), learning.load_model(),
+                                      now=datetime.fromisoformat(when).replace(tzinfo=ET))
+
+
+def test_a_later_scan_fills_in_a_missing_chart_score_only():
+    first = scan_at("2026-12-15T08:00:00", {"1d": None, "5d": -30.0}, geopolitics=-30)
+    assert first["tech_frames_missing"] == {"1d": "Yahoo sent no 1-minute data"}
+    later = scan_at("2026-12-15T09:10:00", {"1d": 25.0, "5d": 50.0}, geopolitics=+80)
+    assert later["kept"] and later["filled"] == ["1d"]
+    saved = storage.load("predictions")[0]
+    assert saved["tech_frames"]["1d"]["score"] == 25.0 and saved["tech_frames"]["1d"]["added_after_open"] is False
+    assert saved["tech_frames"]["5d"]["score"] == -30.0                       # the first scan's score is kept
+    assert saved["categories"][0]["score"] == -30 and saved["overall"] == first["overall"]  # prediction unchanged
+    assert saved["tech_frames_missing"] == {}
+    assert learning.chart_score(saved, "1d") == 25.0                          # before the open: graded as usual
+    assert scan_at("2026-12-15T09:20:00", {"1d": 99.0, "5d": 99.0})["filled"] == []   # nothing left to fill
+
+
+def test_a_score_filled_in_after_the_open_is_shown_but_not_graded():
+    scan_at("2026-12-15T08:00:00", {"1d": None, "5d": None})
+    assert scan_at("2026-12-15T11:00:00", {"1d": 40.0, "5d": None})["filled"] == ["1d"]
+    saved = storage.load("predictions")[0]
+    assert saved["tech_frames"]["1d"]["added_after_open"] is True
+    assert learning.chart_score(saved, "1d") is None
+    assert "chart:1d" not in learning.component_grades({**saved, "outcome": {"actual_score": 10, "return_pct": 0.3}})
+    learning.update(spy_frame(600, 606), data_is_real=True, now=datetime(2026, 12, 16, 9, 0, tzinfo=ET))
+    graded = storage.load("predictions")[0]
+    assert "1d" not in (graded.get("chart_grades") or {})
