@@ -52,7 +52,10 @@ HOW_SCORES_WORK = f"""HOW THE APP'S NUMBERS ARE MADE (use this to explain; never
 
 4. Overall day score = (news x news weight + technicals x technical weight) / total weight, using the
    learned blend. If news and technicals point opposite ways (both at least 15 points), the result is
-   multiplied by 0.75 (a "divergent" day). Labels: 60+ Strong Bullish, 20..59 Bullish, -19..19 Neutral,
+   multiplied by 0.75 (a "divergent" day). The alignment box: "confirmed" = both at least 15 from zero
+   and the same direction; "divergent" = both at least 15 and opposite; "unconfirmed" = one side points
+   somewhere and the other is flat (within ±15); "neutral" = both flat. The options posture's confidence
+   is the day score's size, cut to 60% unless confirmed. Labels: 60+ Strong Bullish, 20..59 Bullish, -19..19 Neutral,
    -59..-20 Bearish, -60 or lower Strong Bearish.
 
 5. Learning: after each trading day's close, the prediction is graded against SPY's real close-to-close
