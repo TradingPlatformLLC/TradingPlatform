@@ -128,15 +128,20 @@ function renderDashboard(d) {
   $("modeBadge").hidden = !d.demo_mode;
 
   setScore($("overallScore"), o.score);
-  $("overallLabel").textContent = `${o.label} day`;
+  // What the score is about: the 1 Week view reads the week, 120 Sessions the longer trend; the
+  // learned mix follows the trading style (a week for weeklies, the day otherwise).
+  const period = view.span === "5d" || (view.span === "mix" && d.overall.trade_style === "weekly") ? "week"
+    : view.span === "120" ? "120-session trend" : "day";
+  $("overallTitle").textContent = view.span === "120" ? "Overall 120-session score" : `Overall ${period} score`;
+  $("overallLabel").textContent = `${o.label} ${period}`;
   $("overallLabel").className = `verdict-label ${tone(o.score)}-text`;
   $("verdictCard").className = `card verdict ${tone(o.score) === "neutral" ? "" : tone(o.score)}`;
   $("overallWeights").textContent = `News ${Math.round(o.weights.news * 100)}% · Technicals ${Math.round(o.weights.technicals * 100)}%`
     + (o.learning_updates ? ` · learned from ${o.learning_updates} day${o.learning_updates === 1 ? "" : "s"}` : "");
   $("gaugeMarker").style.left = `${(o.score + 100) / 2}%`;
   $("overallAsk").dataset.ask = view.span === "mix"
-    ? `Why is today's overall day score ${signed(o.score)} with the learned chart mix? Walk me through the news score and how the three charts were mixed into the technical score.`
-    : `Why is today's overall day score ${signed(o.score)} on the ${FRAME_INFO[view.span].name} time period? `
+    ? `Why is today's overall ${period} score ${signed(o.score)} with the learned chart mix? Walk me through the news score and how the three charts were mixed into the technical score.`
+    : `Why is today's overall ${view.span === "120" ? "120-session" : period} score ${signed(o.score)} on the ${FRAME_INFO[view.span].name} time period? `
     + `Walk me through the news score and the ${FRAME_INFO[view.span].name} technical score.`;
   $("alignment").className = `alignment ${o.alignment.status}`;
   $("alignment").textContent = o.alignment.text;

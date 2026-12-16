@@ -198,7 +198,11 @@ def snapshot(dash: dict, history: dict | None, page: str, asked: str = "", chart
                              "120 Sessions (learned weights)" if sel == "120" else f"{CHARTS[sel]} (plain weights)"))
         out.append("When the trader asks about the day score, technicals tile or options posture, answer for this "
                    f"ON SCREEN {CHARTS[sel]} version and explain it with the {CHARTS[sel]} technical breakdown below. "
-                   "Only mention the learned-mix version if asked or to note that it is the one Score History saves.")
+                   "Only mention the learned-mix version if asked or to note that it is the one Score History saves."
+                   + {"5d": " The screen calls this the overall WEEK score (e.g. \"Neutral week\"): it reads the "
+                            "1 Week chart, so talk about the week, not the day.",
+                      "120": " The screen calls this the overall 120-SESSION score (e.g. \"Bullish 120-session "
+                             "trend\"): it reads the longer daily trend, so talk about the trend, not the day."}.get(sel, ""))
         out.append(day_block("Learned-mix version (NOT on screen; the one saved to Score History and graded)",
                              o["score"], o["label"], o["technical_score"], o["alignment"], dash.get("bias"), mix_name))
         if mix_line:
@@ -207,7 +211,9 @@ def snapshot(dash: dict, history: dict | None, page: str, asked: str = "", chart
         out.append(day_block("Overall day score" + (" ON SCREEN (learned chart mix)" if page == "dashboard" else ""),
                              o["score"], o["label"], o["technical_score"], o["alignment"], dash.get("bias"), mix_name))
         if mix_line:
-            out.append(mix_line + " This is the version Score History saves and grades.")
+            out.append(mix_line + " This is the version Score History saves and grades."
+                       + (" Because the trader trades weeklies, the screen calls it the overall WEEK score."
+                          if style == "weekly" else ""))
     others = [s for s, v in views.items() if v and s in CHARTS and s != sel]
     if others:
         out.append("Other time periods on the dashboard toggle (not on screen): "

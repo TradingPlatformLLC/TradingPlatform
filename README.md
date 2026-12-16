@@ -18,13 +18,18 @@ your own computer.
   whether the chart confirms the news or diverges from it.
 - **SPY options posture**: directional bias, confidence, a plain-language strategy idea, the
   VIX-implied expected move for the day and week, and cautions (e.g. CPI at 8:30 today).
-- **AI daily summary**: briefing, key takeaways, what to watch today, upside/downside risks.
+- **AI daily summary**: briefing, key takeaways, what to watch today, upside/downside risks. The AI
+  sees all three charts (1 Day, 1 Week, 120 Sessions) with their scores, levels and signals, plus the
+  learned chart mix and what you trade, so it judges whether the chart confirms the news the same way
+  the day score does and calls out when the charts disagree with each other.
 - **Time period toggle** (Learned mix · 1 Day · 1 Week · 120 Sessions) at the top: switches which
   technical score the SPY technicals tile, the overall day score, the alignment check and the options
   posture use. The news score is the same in all of them. **Learned mix** is the default and the
   version Score History saves and grades: a blend of all three charts' technical scores whose weights
   the program learns (see "The chart mix" below). The other choices show one chart alone (120 Sessions
-  with learned weights, 1 Day and 1 Week with plain weights). The choice is remembered.
+  with learned weights, 1 Day and 1 Week with plain weights). The score card says what it is about:
+  "day" on 1 Day, "week" on 1 Week, "120-session trend" on 120 Sessions, and on the learned mix "day"
+  (or "week" if you trade weeklies). The choice is remembered.
 - **Catalyst categories**, each scored with confidence, headline, rationale and sources (click a card).
 - Today's events, upcoming high-impact events, and a score history chart.
 
