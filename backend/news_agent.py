@@ -165,7 +165,9 @@ async def run_scan(context, progress=None) -> dict:
         "that have come out, against the forecast), and say whether SPY's "
         "price action confirms or contradicts the news. Judge that by the learned chart mix's technical "
         "score and the charts with the biggest share for this trader, name the chart levels that matter "
-        "for how they trade, and say when the charts disagree with each other (e.g. 1 Day up, 120 Sessions down)."
+        "for how they trade, and say when the charts disagree with each other (e.g. 1 Day up, 120 Sessions down). Use the volatility "
+        "regime and the market's expected move to say whether buying or selling premium fits today and how far "
+        "SPY is priced to move."
     )
     if progress:
         progress(done, total, "Writing the daily summary")

@@ -419,3 +419,11 @@ table.kv td:last-child { text-align: right; }
 .res-chip.below { border-color: rgba(240, 160, 40, 0.6); color: #f0a028; }
 .res-chip.in-line { color: var(--text-secondary); }
 .result-box { margin-bottom: 6px; }
+
+.vol-head { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0 6px; }
+.vol-chip { font-size: 12px; font-weight: 600; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--border); }
+.vol-chip.rich { color: #6fd08c; border-color: rgba(111, 208, 140, 0.5); }
+.vol-chip.cheap { color: #6fb0ff; border-color: rgba(111, 176, 255, 0.5); }
+.vol-chip.term-backwardation { color: #ff6b6b; border-color: rgba(255, 107, 107, 0.5); }
+.vol-chip.term-contango { color: var(--text-secondary); }
+.vol-move { margin: 8px 0 4px; }

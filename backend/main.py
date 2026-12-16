@@ -17,7 +17,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.responses import HTMLResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import calendar_service, chat, event_results, learning, market_data, news_watch, scoring, storage, user_settings
+from . import calendar_service, chat, event_results, volatility, learning, market_data, news_watch, scoring, storage, user_settings
 from .config import FRONTEND_DIR, settings
 from .demo_data import sample_brief, sample_news_watch
 from .market_calendar import is_trading_day
@@ -80,6 +80,19 @@ def spy_technicals(force: bool = False) -> dict:
     if report["frames_missing"]:
         log.warning("chart scores missing: %s", report["frames_missing"])
     report["quote"] = latest_quote(settings.ticker) if src != "demo" else None
+    # Is option premium cheap or expensive, and what is the market charging for the move to your expiry?
+    report["vol_regime"], report["straddle"] = None, None
+    if src != "demo" or settings.demo_mode:
+        try:
+            report["vol_regime"] = volatility.regime(spy, vix, volatility.vix_family(vix, force))
+        except Exception:
+            log.exception("volatility regime failed")
+        try:
+            report["straddle"] = volatility.expected_move(report["price"], report["vol_regime"]["vix"]
+                                                          if report["vol_regime"] else None,
+                                                          learning.trade_style(), force=force)
+        except Exception:
+            log.exception("straddle expected move failed")
     return report
 
 
@@ -129,6 +142,7 @@ def technical_summary(t: dict, model: dict | None = None) -> str:
     learned = f" (learned weights; {t['score']:+.0f} plain)" if round(scores["120"]) != round(t["score"]) else ""
     lines += _chart_lines("120 Sessions chart (daily bars)", {**t, "score": scores["120"], "label": label_for(scores["120"])},
                           learned, "prior-day")
+    lines += volatility.summary_lines(t.get("vol_regime"), t.get("straddle"))
     return "\n".join(lines)
 
 
@@ -227,6 +241,7 @@ def build_dashboard() -> dict:
     align = scoring.alignment(news, mix_score)
     stale = bool(brief) and brief["generated_at"][:10] != today.isoformat()
     expected_move = tech.get("expected_move")
+    vol = tech.get("vol_regime")
 
     # The dashboard's time-period toggle: the same day score and options posture built from one chart's
     # technical score instead of the learned mix (the default, and the one saved as the day's prediction).
@@ -234,7 +249,7 @@ def build_dashboard() -> dict:
                      "trend": " · ".join(f"{learning.SPAN_NAMES[s]} {scores[s]:+.0f} × {w * 100:.0f}%" for s, w in mix.items()),
                      "mix": {s: round(w, 4) for s, w in mix.items()}, "chart_scores": scores,
                      "overall": {"score": overall, "label": scoring.label_for(overall), "alignment": align},
-                     "bias": scoring.trade_bias(overall, align, expected_move, high_impact_today)}}
+                     "bias": scoring.trade_bias(overall, align, expected_move, high_impact_today, vol)}}
     for span in ("1d", "5d", "120"):
         f = tech if span == "120" else (tech.get("frames") or {}).get(span)
         if not f:
@@ -244,7 +259,7 @@ def build_dashboard() -> dict:
         v_align = scoring.alignment(news, f["score"])
         views[span] = {"technical_score": f["score"], "technical_label": f["label"], "trend": f["trend"],
                        "overall": {"score": v_score, "label": scoring.label_for(v_score), "alignment": v_align},
-                       "bias": scoring.trade_bias(v_score, v_align, expected_move, high_impact_today)}
+                       "bias": scoring.trade_bias(v_score, v_align, expected_move, high_impact_today, vol)}
 
     return {
         "as_of": datetime.now(ET).isoformat(),
@@ -262,7 +277,7 @@ def build_dashboard() -> dict:
             "learning_updates": model.get("updates", 0),
             "alignment": align,
         },
-        "bias": scoring.trade_bias(overall, align, expected_move, high_impact_today),
+        "bias": scoring.trade_bias(overall, align, expected_move, high_impact_today, vol),
         "views": views,
         "brief": brief,
         "brief_stale": stale,
