@@ -1,68 +1,137 @@
-"""Calendar of market-moving dates: computed dates plus an AI agent that finds data releases and earnings."""
+"""Calendar of market-moving dates.
+
+Sources (no API keys needed):
+  - computed: NYSE holidays, early closes, OPEX / quad witching, FOMC (market_calendar.py)
+  - mega-cap earnings dates from Yahoo Finance (yfinance)
+  - this week's US economic releases (CPI, PPI, jobs, PCE, GDP, Fed speakers...) with forecast and
+    previous values, from the free Forex Factory weekly calendar feed
+"""
 
 from __future__ import annotations
 
+import json
 import logging
+import urllib.request
 from datetime import date, datetime, timedelta
-from typing import Literal
 from zoneinfo import ZoneInfo
 
-from pydantic import BaseModel, Field
-
-from . import claude_client, storage
+from . import storage
 from .config import settings
 from .market_calendar import computed_events
 
 log = logging.getLogger(__name__)
 ET = ZoneInfo("America/New_York")
 
+EARNINGS_TICKERS = ["AAPL", "MSFT", "NVDA", "AMZN", "GOOGL", "META", "AVGO", "TSLA", "BRK-B", "JPM",
+                    "LLY", "V", "WMT", "COST", "ORCL", "NFLX"]
+TOP_WEIGHTS = {"AAPL", "MSFT", "NVDA", "AMZN", "GOOGL", "META", "AVGO", "TSLA"}
+ECON_FEED = "https://nfs.faireconomy.media/ff_calendar_thisweek.json"
 
-class CalendarEvent(BaseModel):
-    date: str = Field(description="YYYY-MM-DD")
-    time_et: str = Field(description="e.g. '8:30 AM ET', 'After close', 'Before open', or '' if unknown")
-    title: str
-    category: Literal["inflation", "fed", "economy", "earnings", "policy", "geopolitics", "other"]
-    importance: Literal["high", "medium", "low"]
-    notes: str = Field(description="consensus/forecast and previous value if known, or why it matters")
-
-
-class CalendarList(BaseModel):
-    events: list[CalendarEvent]
+_ECON_CATEGORY = [
+    (("cpi", "ppi", "pce", "inflation", "price index"), "inflation"),
+    (("fomc", "fed", "federal funds", "powell"), "fed"),
+]
 
 
-SYSTEM = (
-    "You build an economic and earnings calendar for a trader who trades only SPY options. "
-    "Use web search to find officially scheduled dates. Only include dates you found in a source; "
-    "never guess. Times are US/Eastern."
-)
+def _econ_category(title: str) -> str:
+    t = title.lower()
+    for words, cat in _ECON_CATEGORY:
+        if any(w in t for w in words):
+            return cat
+    return "economy"
 
 
-async def fetch_ai_events(days: int = 45) -> list[dict]:
+def parse_econ_feed(rows: list[dict]) -> list[dict]:
+    out = []
+    for r in rows:
+        if r.get("country") != "USD" or r.get("impact") not in {"High", "Medium"}:
+            continue
+        try:
+            when = datetime.fromisoformat(r["date"]).astimezone(ET)
+        except (KeyError, ValueError):
+            continue
+        notes = ", ".join(f"{k} {r[k]}" for k in ("forecast", "previous") if r.get(k))
+        all_day = when.hour == 0 and when.minute == 0
+        out.append({
+            "date": when.date().isoformat(),
+            "time_et": "" if all_day else when.strftime("%I:%M %p").lstrip("0") + " ET",
+            "title": r.get("title", "").strip(),
+            "category": _econ_category(r.get("title", "")),
+            "importance": "high" if r["impact"] == "High" else "medium",
+            "notes": notes.capitalize(),
+            "source": "econ-feed",
+        })
+    return out
+
+
+def fetch_econ_week() -> list[dict]:
+    req = urllib.request.Request(ECON_FEED, headers={"User-Agent": "spy-options-desk/1.0"})
+    with urllib.request.urlopen(req, timeout=15) as resp:
+        return parse_econ_feed(json.loads(resp.read()))
+
+
+def _earnings_dates(cal) -> list:
+    """yfinance's Ticker.calendar is a dict in recent versions and a DataFrame in older ones."""
+    if cal is None:
+        return []
+    if isinstance(cal, dict):
+        v = cal.get("Earnings Date") or []
+        return v if isinstance(v, list) else [v]
+    try:  # DataFrame
+        return list(cal.loc["Earnings Date"].dropna())
+    except Exception:
+        return []
+
+
+def fetch_earnings(tickers: list[str] = EARNINGS_TICKERS) -> list[dict]:
+    import yfinance as yf
+
     today = datetime.now(ET).date()
-    end = today + timedelta(days=days)
-    research = await claude_client.research(
-        SYSTEM,
-        f"Today is {today:%A, %B %d, %Y}. List the scheduled market-moving events from {today} to {end}:\n"
-        "- CPI, core CPI, PPI, PCE (BLS / BEA release schedules) with consensus if available\n"
-        "- Jobs report (nonfarm payrolls), weekly jobless claims (just note Thursdays), JOLTS, GDP, "
-        "retail sales, ISM PMIs, consumer sentiment\n"
-        "- FOMC meetings, FOMC minutes, Fed chair testimony/speeches, Jackson Hole if in range\n"
-        "- Earnings dates for the largest S&P 500 companies (Apple, Microsoft, Nvidia, Amazon, Alphabet, "
-        "Meta, Broadcom, Tesla, JPMorgan, Berkshire, Eli Lilly, Walmart, Costco, Oracle, Netflix) and "
-        "bellwethers, with before-open/after-close timing\n"
-        "- Treasury refunding, debt ceiling / shutdown deadlines, major elections or summits\n"
-        "Give the date, time, and consensus/previous values where known.",
-        max_searches=10,
-    )
-    result = await claude_client.structured(
-        SYSTEM,
-        f"Today is {today}. Convert these research notes into calendar events between {today} and {end}. "
-        "Mark CPI, PCE, jobs report, FOMC and mega-cap earnings (top 10 S&P weights) as high importance. "
-        "Skip anything without a concrete date.\n\n" + research.text,
-        CalendarList,
-        effort="medium",
-    )
-    return [{**e.model_dump(), "source": "ai"} for e in result.events]
+    out = []
+    for sym in tickers:
+        try:
+            dates = _earnings_dates(yf.Ticker(sym).calendar)
+        except Exception as exc:
+            log.warning("earnings lookup failed for %s: %s", sym, exc)
+            continue
+        if not dates:
+            continue
+        d = dates[0]
+        d = d.date() if hasattr(d, "date") and callable(d.date) else d
+        if not isinstance(d, date) or d < today:
+            continue
+        out.append({
+            "date": d.isoformat(), "time_et": "", "title": f"{sym} earnings", "category": "earnings",
+            "importance": "high" if sym in TOP_WEIGHTS else "medium",
+            "notes": "Top-10 S&P 500 weight – can move the whole index." if sym in TOP_WEIGHTS
+            else "Large S&P 500 company." + (" Date may be an estimate." if len(dates) > 1 else ""),
+            "source": "yfinance",
+        })
+    return out
+
+
+async def refresh(days: int = 45) -> dict:
+    import asyncio
+
+    earnings, econ, errors = [], [], []
+    try:
+        earnings = await asyncio.to_thread(fetch_earnings)
+    except Exception as exc:
+        errors.append(f"earnings: {exc}")
+    try:
+        econ = await asyncio.to_thread(fetch_econ_week)
+    except Exception as exc:
+        errors.append(f"economic calendar: {exc}")
+    if not earnings and not econ and errors:
+        raise RuntimeError("; ".join(errors))
+    old = (storage.load("calendar") or {}).get("fetched_events", [])
+    # keep previously fetched economic events (the feed only covers the current week)
+    week_dates = {e["date"] for e in econ}
+    kept = [e for e in old if e.get("source") == "econ-feed" and e["date"] not in week_dates]
+    payload = {"updated_at": datetime.now(ET).isoformat(), "fetched_events": kept + econ + earnings,
+               "errors": errors}
+    storage.save("calendar", payload)
+    return payload
 
 
 def _dedupe(events: list[dict]) -> list[dict]:
@@ -75,13 +144,6 @@ def _dedupe(events: list[dict]) -> list[dict]:
     return out
 
 
-async def refresh(days: int = 45) -> dict:
-    ai_events = await fetch_ai_events(days)
-    payload = {"updated_at": datetime.now(ET).isoformat(), "ai_events": ai_events}
-    storage.save("calendar", payload)
-    return payload
-
-
 def get_events(days: int = 45, start: date | None = None) -> list[dict]:
     start = start or datetime.now(ET).date()
     end = start + timedelta(days=days)
@@ -90,9 +152,9 @@ def get_events(days: int = 45, start: date | None = None) -> list[dict]:
 
         source = sample_ai_events()
     else:
-        source = (storage.load("calendar") or {}).get("ai_events", [])
-    ai = [e for e in source if start.isoformat() <= e["date"] <= end.isoformat()]
-    return _dedupe(computed_events(start, end) + ai)
+        source = (storage.load("calendar") or {}).get("fetched_events", [])
+    fetched = [e for e in source if start.isoformat() <= e["date"] <= end.isoformat()]
+    return _dedupe(computed_events(start, end) + fetched)
 
 
 def events_on(d: date) -> list[dict]:

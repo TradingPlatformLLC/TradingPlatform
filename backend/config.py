@@ -27,7 +27,10 @@ def _float(name: str, default: float) -> float:
 
 @dataclass(frozen=True)
 class Settings:
-    model: str = os.environ.get("CLAUDE_MODEL", "claude-opus-5-5")
+    ollama_host: str = os.environ.get("OLLAMA_HOST", "http://localhost:11434")
+    ollama_model: str = os.environ.get("OLLAMA_MODEL", "llama3.1:8b")
+    ollama_num_ctx: int = int(_float("OLLAMA_NUM_CTX", 8192))
+    ollama_concurrency: int = max(1, int(_float("OLLAMA_CONCURRENCY", 1)))
     demo_mode: bool = os.environ.get("DEMO_MODE", "0").strip().lower() in {"1", "true", "yes"}
     weight_news: float = _float("WEIGHT_NEWS", 0.55)
     weight_technicals: float = _float("WEIGHT_TECHNICALS", 0.45)

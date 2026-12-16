@@ -1,4 +1,4 @@
-anthropic>=2.21.0
+ollama>=0.4
 fastapi>=0.115
 uvicorn[standard]>=0.30
 yfinance>=0.2.50
