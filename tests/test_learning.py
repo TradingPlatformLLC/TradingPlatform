@@ -304,3 +304,69 @@ def test_predict_uses_the_chart_mix_of_the_chosen_style():
     _, zero = learning.predict(cats(), 0.0, model, None, frames, "0dte")   # leans on 1 Day
     _, week = learning.predict(cats(), 0.0, model, None, frames, "weekly")  # leans on 1 Week
     assert zero > 0 > week
+
+
+def record_at_time(when, price, **scores):
+    tech = {"score": 0.0, "price": price, "indicators": {"vix": 15.87}}
+    brief = {"categories": [{**c, "published_times": ["2026-12-15T13:00:00+00:00", "2026-12-15T15:10:00+00:00"]}
+                            for c in cats(**scores)]}
+    return learning.record_prediction(brief, tech, learning.load_model(),
+                                      now=datetime.fromisoformat(when).replace(tzinfo=ET))
+
+
+def test_scan_timing_separates_forecasts_from_reactions():
+    pre = record_at_time("2026-12-15T08:45:00", 600, geopolitics=-60)
+    assert pre["timing"] == {"kind": "pre-open", "minutes_after_open": None, "session_left": 1.0}
+    late = learning.make_prediction({"categories": cats()}, {"score": 0.0, "price": 600, "indicators": {}},
+                                    learning.load_model(), datetime(2026, 12, 15, 11, 0, tzinfo=ET))
+    assert late["timing"]["kind"] == "after-open" and late["timing"]["minutes_after_open"] == 90
+    # headlines published at 8:00 and 10:10 ET: one of the two came out after the open
+    assert pre["categories"][0]["news_times"] == {"count": 2, "after_open": 1, "newest": "2026-12-15T15:10:00+00:00"}
+
+
+def test_a_late_scan_is_judged_on_the_move_after_it():
+    # scanned at 11:00 with SPY already down 2% (588); it closed at 582: only -1% came after the scan
+    storage.save("predictions", [])
+    rec = learning.make_prediction({"categories": cats(geopolitics=-60)},
+                                   {"score": 0.0, "price": 588.0, "indicators": {"vix": 15.87}},
+                                   learning.load_model(), datetime(2026, 12, 15, 11, 0, tzinfo=ET))
+    storage.save("predictions", [rec])
+    learning.update(spy_frame(600, 582), data_is_real=True, now=datetime(2026, 12, 16, 9, 0, tzinfo=ET))
+    rec = storage.load("predictions")[0]
+    a = rec["outcome"]["after_scan"]
+    assert a["known_pct"] == -2.0 and a["return_pct"] == pytest.approx(-1.02, abs=0.01)
+    assert a["actual_score"] > rec["outcome"]["actual_score"]      # less of the drop is credited to the forecast
+    assert rec["adjustments"][0]["key"] == "timing" and "after the open" in rec["adjustments"][0]["text"]
+    assert learning.load_model()["log"][-1]["actual"] == a["actual_score"]
+    assert rec["component_grades"]["cat:geopolitics"] == {"score": -60, "side": True, "hit": True}
+    assert rec["component_grades"]["cat:earnings"]["side"] is False
+
+
+def test_input_report_finds_the_inputs_that_predict():
+    preds = []
+    for i in range(14):
+        up = i % 2 == 0
+        preds.append({"target_date": f"2026-11-{i + 1:02d}", "scanned_at": f"2026-11-{i + 1:02d}T08:45:00-05:00",
+                      "categories": [{"key": "geopolitics", "score": 50 if up else -50},     # always right
+                                     {"key": "earnings", "score": -50 if up else 50},       # always wrong
+                                     {"key": "economy", "score": 5}],                       # never takes a side
+                      "news_score": 10, "tech_score": 0, "overall": 10,
+                      "outcome": {"actual_score": 30 if up else -30, "return_pct": 0.8 if up else -0.8}})
+    rows = {r["key"]: r for r in learning.input_stats(preds)}
+    assert rows["cat:geopolitics"]["verdict"] == "predictive" and rows["cat:geopolitics"]["hit_rate"] == 100
+    assert rows["cat:earnings"]["verdict"] == "misleading" and rows["cat:earnings"]["corr"] == -1
+    assert rows["cat:economy"]["sides"] == 0 and rows["cat:economy"]["verdict"] == "too few days"
+
+
+def test_news_after_the_scan_is_logged_by_phase():
+    record_at_time("2026-12-15T08:45:00", 600)
+    watch = {"categories": {"geopolitics": {"items": [
+        {"title": "Old news", "published": "2026-12-15T12:00:00+00:00"},          # 7:00 ET, before the scan
+        {"title": "Pre-market headline", "published": "2026-12-15T14:10:00+00:00"},  # 9:10 ET
+        {"title": "Midday shock", "published": "2026-12-15T17:00:00+00:00"},         # 12:00 ET
+        {"title": "After the bell", "published": "2026-12-15T21:30:00+00:00"}]}}}    # 16:30 ET
+    now = datetime(2026, 12, 15, 12, 30, tzinfo=ET)
+    assert learning.log_later_news(watch, now) == 2
+    assert learning.log_later_news(watch, now) == 0      # not logged twice
+    later = storage.load("predictions")[0]["later_news"]
+    assert [(n["title"], n["phase"]) for n in later] == [("Pre-market headline", "before-open"), ("Midday shock", "session")]

@@ -68,7 +68,14 @@ HOW_SCORES_WORK = f"""HOW THE APP'S NUMBERS ARE MADE (use this to explain; never
    (1 expected move = 40 points, 2.5 = 100; for weekly the expected move is the daily one x sqrt(5)). Each news category and
    each chart part has separate bullish and bearish multipliers (x0.3..x3, start x1) nudged a little each
    day toward what would have predicted better; the news-vs-technicals blend shifts toward whichever side
-   pointed the right way, and the chart mix shifts toward whichever chart pointed the right way. Multipliers drift slowly back to x1 without new evidence.
+   pointed the right way, and the chart mix shifts toward whichever chart pointed the right way.
+   PREDICTION vs REACTION: whatever SPY had already moved by the time of the scan (the overnight gap seen
+   in the pre-market price, or the morning for a scan made after the open) was a reaction, not a
+   prediction. The learning and the per-input report judge each prediction on SPY's move AFTER the
+   scan. Each input (news category, chart, chart part) is also graded on its own: when its score is 20+
+   from zero it made a call, right if SPY then moved that way; "predictive" = 10+ calls and 55%+ right,
+   "misleading" = 45% or less. Headlines that came out after the scan are logged as news the
+   prediction couldn't have known. Multipliers drift slowly back to x1 without new evidence.
 
 6. Quick updates (no AI) refresh SPY prices, the calendar and new headlines between full scans. New
    headlines since the last scan are NOT yet reflected in the category scores until the next full scan.
@@ -122,6 +129,24 @@ def _prediction_detail(p: dict, names: dict) -> list[str]:
                              + "), actual score "
                              f"{_signed(oc['actual_score'])} ({oc['actual_label']}), error {_signed(oc['error'])}, "
                              f"{'right call' if oc['direction_hit'] else 'wrong call'}" if oc else "not graded yet"))
+    t = p.get("timing") or {}
+    if t.get("kind") == "after-open":
+        out.append(f"Timing: scanned {t.get('minutes_after_open')} min AFTER the open, so part of the day was already "
+                   "known (a reaction); it is judged on the move after the scan.")
+    elif t:
+        out.append("Timing: scanned before the open (a true forecast).")
+    a = (oc or {}).get("after_scan")
+    if a:
+        out.append(f"Move already made by the scan: {a['known_pct']:+.2f}%; move after the scan: {a['return_pct']:+.2f}% "
+                   f"(actual {_signed(a['actual_score'])}) – the learning and input grades use this.")
+    g = p.get("component_grades") or {}
+    if g:
+        out.append("Input grades (vs the move after the scan): " + ", ".join(
+            f"{k} {_signed(v['score'])} {'right' if v['hit'] else 'wrong'}" if v.get("side") else f"{k} no call"
+            for k, v in g.items()))
+    for n in (p.get("later_news") or [])[:10]:
+        out.append(f"- Headline AFTER the scan ({'before the open' if n.get('phase') == 'before-open' else 'during the session'}, "
+                   f"{n.get('published', '')[11:16]} ET, {n.get('category')}): {n.get('title')}")
     for c in p.get("tech_components") or []:
         why = "; ".join(c.get("reasons") or []) or c.get("detail", "")
         out.append(f"- Chart part {c['name']}: {_signed(c['score'])} (weight {c['weight'] * 100:.0f}%)"
@@ -309,7 +334,15 @@ def snapshot(dash: dict, history: dict | None, page: str, asked: str = "", chart
         out.append(f"\n## Learning ({m.get('updates', 0)} graded days)")
         if st:
             out.append("Accuracy stats (overall day score): "
-                       + json.dumps({k: v for k, v in st.items() if k != "charts"}, default=str)[:600])
+                       + json.dumps({k: v for k, v in st.items() if k not in ("charts", "inputs")}, default=str)[:700])
+            inputs = st.get("inputs") or []
+            if inputs:
+                out.append("WHICH INPUTS PREDICT SPY (each input graded on its own against SPY's move AFTER the scan; "
+                           "'calls' = days its score was 20+ from zero): " + "; ".join(
+                               f"{r['name']}: {r['hits']}/{r['sides']} calls right"
+                               + (f" ({r['hit_rate']}%)" if r["hit_rate"] is not None else "")
+                               + (f", correlation {r['corr']:+.2f}" if r["corr"] is not None else "")
+                               + f" -> {r['verdict']}" for r in inputs))
             for span, c in (st.get("charts") or {}).items():
                 out.append(f"Chart score accuracy, {CHARTS.get(span, span)} graded vs "
                            f"{'that day' if c['days'] == 1 else 'the next %d trading days' % c['days']}: "

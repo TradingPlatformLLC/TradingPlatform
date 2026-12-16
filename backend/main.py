@@ -368,6 +368,8 @@ async def run_quick_update() -> None:
                 watch = await step("Checking headlines", news_watch.check, brief)
                 if watch and latest_brief() and latest_brief()["generated_at"] == brief["generated_at"]:
                     storage.save("news_watch", watch)
+                if watch:  # headlines out after today's prediction: known before the open, or during the session
+                    learning.log_later_news(watch)
     finally:
         quick_state.update(running=False, step="", last_run=datetime.now(ET).isoformat(),
                            error="; ".join(problems) or None)

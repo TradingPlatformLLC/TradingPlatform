@@ -179,6 +179,12 @@
         <p class="muted small">Each chart's score on its own, graded like the day's prediction: <strong>1 Day</strong> and <strong>120 Sessions</strong> against that day's close, <strong>1 Week</strong> against SPY's move over the next 5 trading days (so its grades arrive a week later). Shown for comparison – the prediction and the learning use the overall day score.</p>
         <div class="chart-grades" id="chartGrades"></div>
       </div>
+      <div class="card inputs-card">
+        <div class="card-title">Which inputs actually predict SPY</div>
+        <p class="muted small">Every news category, chart and chart part, graded on its own. An input "takes a side" when its score is at least 20 from zero; it's right when SPY then moved that way <strong>after the scan</strong> (whatever SPY had already done by the time of the scan was a reaction, not a prediction). Correlation (−1 to +1) shows how closely its score tracks the size of that move. "Predictive" needs at least 10 calls and 55%+ right; "misleading" means 45% or less.</p>
+        <div id="inputsTiming" class="muted small"></div>
+        <table class="weights inputs-table" id="inputsTable"></table>
+      </div>
       <div class="card">
         <div class="card-title">Predicted vs. actual market move</div>
         <div class="legend" id="histLegend"></div>

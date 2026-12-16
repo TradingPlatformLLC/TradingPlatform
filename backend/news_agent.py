@@ -76,7 +76,11 @@ async def _score_category(cat: Category, now: datetime, sem: asyncio.Semaphore, 
     t0 = time.monotonic()
     items, errors = await asyncio.to_thread(news_sources.collect, cat)
     timing["news_s"] = max(timing.get("news_s", 0.0), time.monotonic() - t0)
-    sources = [{"title": i["title"], "url": i["url"]} for i in items[:8] if i["url"]]
+    sources = [{"title": i["title"], "url": i["url"],
+                "published": i["published"].isoformat() if i.get("published") else None} for i in items[:8] if i["url"]]
+    # When each headline the model read was published, so a prediction can tell news known before
+    # the open from news that came out during the session.
+    times = sorted((i["published"].isoformat() for i in items if i.get("published")), reverse=True)[:40]
     if not items:
         return {"key": cat.key, "name": cat.name, "score": 0, "confidence": 0.0,
                 "headline": "No recent headlines found", "rationale": "No news could be collected for this category"
@@ -98,7 +102,7 @@ async def _score_category(cat: Category, now: datetime, sem: asyncio.Semaphore, 
     return {"key": cat.key, "name": cat.name,
             "score": max(-100, min(100, a.score)), "confidence": max(0.0, min(1.0, a.confidence)),
             "headline": a.headline, "rationale": a.rationale, "key_events": a.key_events[:5],
-            "sources": sources, "headline_count": len(items)}
+            "sources": sources, "headline_count": len(items), "published_times": times}
 
 
 async def run_scan(context, progress=None) -> dict:
