@@ -178,7 +178,6 @@ def test_waiting_day_shows_what_it_would_get_if_it_closed_now():
     assert v["source"] == "regular" and v["return_pct"] == -1.0 and v["actual_score"] < 0
     assert v["error"] == round(v["actual_score"] - rec["overall"], 1)
     assert isinstance(v["adjustments"], list)
-    import copy
     assert repr(model_before) == snapshot  # a preview never changes the weights
     assert storage.load("model") is None  # and nothing saved
     assert storage.load("predictions")[0]["outcome"] is None
