@@ -906,6 +906,16 @@ function renderHistoryTab(h) {
     ["Average error", st.all.mean_abs_error == null ? "–" : `${fmt(st.all.mean_abs_error, 0)} pts`, "predicted vs actual, -100..100 scale"],
     ["Getting better?", improving, "accuracy, first half → second half"],
   ];
+  const cs = st.charts || {};
+  $("chartGrades").innerHTML = ["1d", "5d", "120"].map((s) => {
+    const c = cs[s];
+    if (!c) return "";
+    const best = c.count && Object.values(cs).every((o) => !o.count || o.hit_rate <= c.hit_rate);
+    return `<div class="chart-grade${best && Object.values(cs).filter((o) => o.count).length > 1 ? " best" : ""}">
+      <div class="cg-name">${FRAME_INFO[s].name} <span class="muted small">· ${c.days === 1 ? "vs that day" : `vs next ${c.days} days`}</span></div>
+      <div class="tile-score">${c.count ? pct(c.hit_rate) : "–"}</div>
+      <div class="muted small">${c.count ? `${c.hits}/${c.count} calls right · avg error ${fmt(c.mean_abs_error, 0)} pts${c.last20_hit_rate != null && c.count > 20 ? ` · last 20: ${pct(c.last20_hit_rate)}` : ""}` : "no graded days yet"}${c.pending ? ` · ${c.pending} waiting` : ""}</div></div>`;
+  }).join("");
   $("histStats").innerHTML = tiles.map(([t, v, sub]) =>
     `<div class="card"><div class="card-title">${esc(t)}</div><div class="tile-score">${esc(v)}</div><div class="muted small">${esc(sub)}</div></div>`).join("");
 
@@ -948,7 +958,11 @@ function renderHistoryTab(h) {
   predRegistry.clear();
   const tfCell = (p) => `<td class="tf-scores">${["1d", "5d", "120"].map((s) => {
     const sc = s === "120" ? p.tech_score : p.tech_frames?.[s]?.score;
-    return `<span title="${FRAME_INFO[s].name} chart">${sc == null ? "<span class='muted'>–</span>" : `<span class="${tone(sc)}-text">${signed(sc)}</span>`}</span>`;
+    const g = p.chart_grades?.[s];
+    const mark = g ? `<sup class="hit ${g.hit ? "yes" : "no"}">${g.hit ? "✓" : "✗"}</sup>` : "";
+    const tip = g ? `${FRAME_INFO[s].name}: ${signed(sc)} vs actual ${signed(g.actual_score)} over ${g.days === 1 ? "the day" : `${g.days} days`} (SPY ${g.return_pct >= 0 ? "+" : ""}${fmt(g.return_pct, 2)}%) – ${g.hit ? "right" : "wrong"}`
+      : `${FRAME_INFO[s].name} chart${sc != null ? " – not graded yet" : ""}`;
+    return `<span title="${esc(tip)}">${sc == null ? "<span class='muted'>–</span>" : `<span class="${tone(sc)}-text">${signed(sc)}</span>${mark}`}</span>`;
   }).join("")}</td>`;
   $("predTable").innerHTML = `<tr><th>Day</th><th>Prediction</th><th title="Technical score on the 1 Day, 1 Week and 120 Sessions charts at scan time">Chart scores 1D · 1W · 120</th><th>SPY move</th><th>Actual</th><th>Error</th><th>Call</th></tr>` +
     (h.predictions.slice().reverse().slice(0, state.showAllPreds ? undefined : 60).map((p) => {
@@ -991,6 +1005,19 @@ function frameBreakdownHtml(f) {  // a saved 1-day / 1-week breakdown
     ${ind ? `<div class="muted small" style="margin-top:6px">${esc(ind)}</div>` : ""}`;
 }
 
+function chartGradeHtml(p, span) {  // how this chart's score did against the move it was about
+  const sc = span === "120" ? p.tech_score : p.tech_frames?.[span]?.score;
+  if (sc == null) return "";
+  const g = p.chart_grades?.[span];
+  const days = span === "5d" ? 5 : 1;
+  if (!g) {
+    return `<p class="small muted chart-grade-line">Grade: waiting – ${days === 1 ? "graded after the close on this day" : "graded after the close on the 5th trading day from this one"}.</p>`;
+  }
+  return `<p class="small chart-grade-line">Graded against SPY's move ${days === 1 ? "that day" : `over ${days} trading days (to ${esc(shortDate(g.end_date))})`}:
+    ${g.return_pct >= 0 ? "+" : ""}${fmt(g.return_pct, 2)}% = actual <strong class="${tone(g.actual_score)}-text">${signed(g.actual_score)}</strong>
+    vs this chart's ${signed(sc)} · error ${signed(g.error)} · <span class="hit ${g.hit ? "yes" : "no"}">${g.hit ? "✓ right" : "✗ wrong"}</span></p>`;
+}
+
 function techFramesHtml(p, span) {
   const tabs = ["1d", "5d", "120"].map((s) => {
     const sc = s === "120" ? p.tech_score : p.tech_frames?.[s]?.score;
@@ -1000,7 +1027,7 @@ function techFramesHtml(p, span) {
   const body = span === "120" ? techBreakdownHtml(p)
     : p.tech_frames?.[span] ? frameBreakdownHtml(p.tech_frames[span])
     : `<p class="muted small">The ${FRAME_INFO[span].name} breakdown wasn't saved for this day (predictions save it from the update that added it).</p>`;
-  return `<div class="frame-tabs">${tabs}</div><div class="muted small">${FRAME_INFO[span].name} chart · ${FRAME_INFO[span].bars}${span === "120" ? " – the score used in the prediction and the learning" : ""}</div>${body}`;
+  return `<div class="frame-tabs">${tabs}</div><div class="muted small">${FRAME_INFO[span].name} chart · ${FRAME_INFO[span].bars}${span === "120" ? " – the score used in the prediction and the learning" : ""}</div>${chartGradeHtml(p, span)}${body}`;
 }
 
 function techBreakdownHtml(p) {

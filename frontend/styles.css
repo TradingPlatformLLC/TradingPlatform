@@ -385,3 +385,13 @@ table.kv td:last-child { text-align: right; }
 .frame-tabs { display: flex; gap: 6px; margin: 6px 0 8px; flex-wrap: wrap; }
 .tf-scores { white-space: nowrap; font-size: 12.5px; }
 .tf-scores span + span::before { content: " · "; color: var(--text-secondary); }
+.chart-grades-card { margin-bottom: 16px; }
+.chart-grades-card p { margin: 2px 0 12px; }
+.chart-grades { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
+.chart-grade { background: var(--surface-2); border: 1px solid var(--border); border-radius: 9px; padding: 10px 12px; }
+.chart-grade.best { border-color: var(--bull); }
+.chart-grade .cg-name { font-weight: 600; font-size: 13px; }
+.chart-grade .tile-score { font-size: 28px; }
+.tf-scores sup.hit { font-size: 10px; margin-left: 1px; }
+.chart-grade-line { margin: 4px 0 6px; }
+@media (max-width: 720px) { .chart-grades { grid-template-columns: 1fr; } }

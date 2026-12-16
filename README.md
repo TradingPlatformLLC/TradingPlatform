@@ -93,6 +93,20 @@ A local model can't browse the web, so the app gathers the headlines itself (up 
    count for more. Days scanned before this update have no breakdown saved, so chart-part learning
    starts with new predictions.
 
+**What Actual, Error and Call mean:** Actual is SPY's move that one trading day, from the previous
+close to that day's 4:00 PM close, in VIX-expected moves (one expected move = 40 points). Error is
+Actual minus the predicted overall day score. Call is right if SPY closed the way a bullish or
+bearish prediction said, or, for a Neutral prediction (-19..+19), if the day stayed quiet (Actual
+also within -19..+19).
+
+**Each chart's score is graded too.** The card "How well each chart's technical score reads the
+market" grades the 1 Day and 120 Sessions technical scores against that day's close, and the
+1 Week score against SPY's move over the next 5 trading days (its grade arrives a week later,
+using a 5-day expected move). It shows each chart's hit rate and average error, and the
+best-performing chart is outlined in green. In the prediction table the chart scores get a small
+✓ or ✗, and each chart tab in a prediction's pop-up says what it was graded against. These grades
+are for comparison; the prediction and the learning use the overall day score.
+
 While a day is **waiting for the close**, Score History shows where it stands right now (marked
 "so far" / "not final"): SPY's move since the previous close, the actual score and error it would
 get, whether the call is on track, and exactly which weights the model would change, if SPY closed
