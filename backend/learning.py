@@ -336,6 +336,10 @@ def _frame_record(f: dict) -> dict:
             "indicators": {k: (f.get("indicators") or {}).get(k) for k in INDICATOR_KEYS}}
 
 
+VOL_KEYS = ("vix", "vix9d", "vix3m", "vvix", "rv10", "rv20", "iv_rv_spread", "premium", "vix_rank", "term_ratio", "term")
+STRADDLE_KEYS = ("expiry", "strike", "price", "move_pct", "range", "vix_move", "ratio", "priced_by")
+
+
 def make_prediction(brief: dict, tech: dict, model: dict, now: datetime) -> dict:
     """A scan's prediction record (not saved)."""
     comps = [{"key": c.get("key") or c["name"], "name": c["name"], "score": c["score"], "weight": c["weight"],
@@ -367,6 +371,10 @@ def make_prediction(brief: dict, tech: dict, model: dict, now: datetime) -> dict
         "label": label_for(overall),
         "spy_at_scan": tech.get("price"),
         "expected_move_pct": round(vix / math.sqrt(252), 3) if vix else None,
+        # Kept for reference (not used in the score or grading): the volatility regime and the market's
+        # own expected move at scan time, so it can later be seen which regimes the scores work in.
+        "vol_regime": {k: (tech.get("vol_regime") or {}).get(k) for k in VOL_KEYS} if tech.get("vol_regime") else None,
+        "straddle": {k: (tech.get("straddle") or {}).get(k) for k in STRADDLE_KEYS} if tech.get("straddle") else None,
         "outcome": None,
         "learned": False,
     }

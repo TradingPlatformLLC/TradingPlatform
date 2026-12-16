@@ -61,6 +61,8 @@ def test_missing_intraday_is_retried_once_and_the_reason_kept(monkeypatch):
     monkeypatch.setattr(main, "get_daily", fake_get_daily)
     monkeypatch.setattr(main, "latest_quote", lambda s: None)
     monkeypatch.setattr(main.time, "sleep", lambda s: None)
+    monkeypatch.setattr(main.volatility, "vix_family", lambda vix, force=False: {})
+    monkeypatch.setattr(main.volatility, "expected_move", lambda *a, **k: None)
     monkeypatch.setattr(market_data, "has_intraday", lambda s: state["intraday"])
     monkeypatch.setattr(main, "frame_technicals",
                         lambda s, span, vix: {"score": 12.0, "label": "Neutral"} if state["intraday"] else None)

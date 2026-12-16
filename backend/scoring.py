@@ -88,7 +88,8 @@ def overall_score(news: float, tech: float, w_news: float, w_tech: float) -> flo
     return round(_clamp(raw), 1)
 
 
-def trade_bias(score: float, align: dict, expected_move: dict | None, high_impact_today: bool) -> dict:
+def trade_bias(score: float, align: dict, expected_move: dict | None, high_impact_today: bool,
+               vol: dict | None = None) -> dict:
     """Translate the day score into a plain-language SPY options posture (decision support only)."""
     label = label_for(score)
     if score >= 60:
@@ -110,6 +111,14 @@ def trade_bias(score: float, align: dict, expected_move: dict | None, high_impac
     if high_impact_today:
         cautions.append("High-impact event today – expect volatility around the release; "
                         "consider waiting until after it or using defined-risk spreads.")
+    if vol and vol.get("term") == "backwardation":
+        cautions.append("Volatility: the VIX curve is inverted (stress) – expect bigger moves; avoid undefined-risk short premium.")
+    elif vol and vol.get("premium") == "rich":
+        cautions.append("Volatility: options are rich versus SPY's recent moves – credit spreads get paid well; "
+                        "buying options costs more than usual.")
+    elif vol and vol.get("premium") == "cheap":
+        cautions.append("Volatility: options are cheap versus SPY's recent moves – favor debit spreads or long options "
+                        "over selling premium.")
     return {
         "label": label,
         "bias": bias,

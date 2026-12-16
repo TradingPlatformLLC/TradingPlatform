@@ -78,6 +78,14 @@ HOW_SCORES_WORK = f"""HOW THE APP'S NUMBERS ARE MADE (use this to explain; never
    from zero it made a call, right if SPY then moved that way; "predictive" = 10+ calls and 55%+ right,
    "misleading" = 45% or less. Headlines that came out after the scan are logged as news the
    prediction couldn't have known. Multipliers drift slowly back to x1 without new evidence.
+   VOLATILITY (not part of the day score): the dashboard's "Volatility & expected move" card compares
+   VIX (implied volatility) with SPY's realized volatility over 10 and 20 days (annualized standard deviation
+   of daily returns). VIX 4+ points above 20-day realized = options "rich" (selling premium has the edge);
+   VIX at or below realized = "cheap" (buying premium is better value); otherwise "fair". Term structure:
+   VIX/VIX3M under 0.90 = contango (calm), over 1.00 = backwardation (stress, bigger moves); VIX9D above VIX =
+   the next week is priced hotter (usually a scheduled event). The market's expected move is the at-the-money
+   SPY straddle (call + put) for the expiry matching "What I trade", compared with the VIX-based estimate for
+   the same time left (VIX/100 x price x sqrt(trading days left/252)); 20%+ above it = an event is priced in.
    SURPRISE NEWS: at the final grade (after the close) the app does one last headline check, then the
    AI scores ONLY the headlines that came out after the scan, with the same rubric (e.g. a war announced
    at noon: Geopolitics -85). The morning scores are never changed, and the day still counts as a hit or
@@ -328,6 +336,9 @@ def snapshot(dash: dict, history: dict | None, page: str, asked: str = "", chart
         em = t["expected_move"]
         out.append(f"VIX-implied expected move: ±{em['daily']} today ({em['daily_range'][0]}-{em['daily_range'][1]}), "
                    f"±{em['weekly']} this week")
+    from .volatility import summary_lines
+
+    out += summary_lines(t.get("vol_regime"), t.get("straddle"))
     if t.get("signals"):
         out.append("Signals: " + "; ".join(f"{s['text']} ({s['tone']})" for s in t["signals"]))
     for span, f in (t.get("frames") or {}).items():

@@ -64,6 +64,24 @@ answers come back faster. Answers always finish: one that runs out of room is co
 stopped, and if the model keeps thinking (about 3,000 tokens) without starting the answer, it is
 stopped and asked again with thinking off, so you get an answer instead of a long silent wait.
 
+**Volatility & expected move** (dashboard card) — direction is only half of an options trade; this
+card answers "are options cheap or expensive, and how far is SPY priced to move?":
+- **VIX vs realized volatility:** VIX (implied) against how much SPY actually moved over the last 20
+  and 10 days, annualized the same way. VIX normally sits about 2–4 points higher. 4+ points higher =
+  **options rich** (selling premium, e.g. credit spreads or iron condors, has the statistical edge);
+  at or below realized = **options cheap** (debit spreads and long options are better value).
+- **Term structure:** VIX9D · VIX · VIX3M. Normally rising (contango, calm). VIX above VIX3M
+  (**inverted**) means stress now: moves run bigger; avoid undefined-risk short premium. VIX9D above
+  VIX usually means a scheduled event in the next week. Also VIX's place in its 1-year range and VVIX.
+- **Market's expected move:** the at-the-money SPY straddle (call + put) for the expiry that matches
+  **What I trade** (0DTE today's, 1–2 DTE the next one, weekly about 5 trading days out), with the
+  price range it implies, compared with the VIX-based estimate for the same time left. A straddle 20%+
+  above the VIX estimate means something specific (CPI, FOMC, earnings) is priced into that expiry.
+  Before the open the option prices are the last session's trades; they refresh after the open.
+The options posture card adds a volatility note, the daily AI summary and Ask AI use all of it, and
+each saved prediction keeps the regime and straddle from scan time for later review. None of it
+changes the day score. Data: Yahoo Finance (^VIX9D, ^VIX3M, ^VVIX and the SPY option chain).
+
 **Calendar** — month view and list of market-moving dates: CPI/PPI/PCE, jobs, FOMC, mega-cap
 earnings, OPEX and quad witching, market holidays and early closes.
 Once an event has happened, every **full scan** fills in its **actual result**: e.g. Retail Sales

@@ -109,6 +109,38 @@ document.querySelectorAll("#dashSpan button").forEach((b) => b.addEventListener(
   if (state.dash) renderDashboard(state.dash);
 }));
 
+// Volatility regime (are options cheap or expensive?) and the market's own expected move (the ATM straddle).
+const PREMIUM_TEXT = { rich: "Options rich", cheap: "Options cheap", fair: "Options fairly priced", unknown: "Premium unknown" };
+const TERM_TEXT = { contango: "calm curve (contango)", flat: "flat curve", backwardation: "INVERTED curve – stress", unknown: "" };
+function renderVol(t) {
+  const v = t.vol_regime, s = t.straddle;
+  $("volCard").hidden = !v && !s;
+  if (!v && !s) return;
+  $("volHead").innerHTML = v ? `<span class="vol-chip ${esc(v.premium)}">${esc(PREMIUM_TEXT[v.premium] || v.premium)}</span>
+    ${v.term !== "unknown" ? `<span class="vol-chip term-${esc(v.term)}">${esc(TERM_TEXT[v.term])}</span>` : ""}` : "";
+  $("volPosture").textContent = v?.posture || "";
+  const row = (k, val, tip) => val == null ? "" : `<tr title="${esc(tip || "")}"><td>${esc(k)}</td><td><strong>${val}</strong></td></tr>`;
+  $("volTable").innerHTML = v ? [
+    row("VIX (implied, 30 days)", `${fmt(v.vix, 1)}${v.vix_rank != null ? ` <span class="muted small">${v.vix_rank}% of 1-yr range</span>` : ""}`,
+      `1-year range ${v.vix_range_1y?.[0]}–${v.vix_range_1y?.[1]}`),
+    row("SPY realized vol (20 / 10 days)", v.rv20 != null ? `${fmt(v.rv20, 1)} / ${v.rv10 != null ? fmt(v.rv10, 1) : "–"}` : null,
+      "How much SPY actually moved, annualized like VIX"),
+    row("VIX minus realized", v.iv_rv_spread != null ? `${v.iv_rv_spread >= 0 ? "+" : ""}${fmt(v.iv_rv_spread, 1)} pts <span class="muted small">normal +2 to +4</span>` : null,
+      "4+ points = options rich; 0 or less = cheap"),
+    row("VIX9D · VIX · VIX3M", v.vix9d != null || v.vix3m != null ? `${v.vix9d != null ? fmt(v.vix9d, 1) : "–"} · ${fmt(v.vix, 1)} · ${v.vix3m != null ? fmt(v.vix3m, 1) : "–"}` : null,
+      "Normally rising left to right; VIX above VIX3M = stress"),
+    row("VVIX", v.vvix != null ? fmt(v.vvix, 0) : null, "Volatility of VIX; 110+ = VIX itself can jump"),
+  ].join("") : "";
+  const exp = s ? new Date(s.expiry + "T12:00:00").toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" }) : "";
+  $("volMove").innerHTML = s ? `<div class="vol-move">Market's expected move to the <strong>${esc(exp)}</strong> expiry (${esc(TRADE_STYLE_NAMES[s.style] || s.style)}):
+      <strong>±$${fmt(s.move, 2)}</strong> (±${fmt(s.move_pct, 2)}%) → ${fmt(s.range[0], 2)} – ${fmt(s.range[1], 2)}</div>
+      <div class="muted small">${fmt(s.strike, 0)} straddle: call $${fmt(s.call, 2)} + put $${fmt(s.put, 2)}${s.priced_by === "last" ? " (last trades)" : s.priced_by === "demo" ? " (sample)" : " (bid/ask mid)"}${s.iv ? ` · IV ${fmt(s.iv, 1)}%` : ""}.
+      ${s.vix_move ? `VIX-based estimate for the same time: ±$${fmt(s.vix_move, 2)} – the straddle is ${esc(s.verdict)}.` : ""}
+      ${s.stale ? " Prices are from the last session; they refresh after the open." : ""}</div>` : "";
+  $("volAsk").dataset.ask = "Walk me through the volatility card: are options cheap or expensive right now, what does the term structure say, "
+    + "and what is the market's expected move to my expiry? What kind of options trade fits that?";
+}
+
 function renderDashboard(d) {
   const view = dashView(d);
   const o = view.o, t = d.technicals, b = view.b;
@@ -164,8 +196,9 @@ function renderDashboard(d) {
   $("biasIdea").textContent = b.idea;
   const em = b.expected_move;
   $("expMove").innerHTML = em
-    ? `Expected move today: <strong>±$${fmt(em.daily, 2)}</strong> (${fmt(em.daily_range[0], 2)} – ${fmt(em.daily_range[1], 2)}) · week ±$${fmt(em.weekly, 2)}`
+    ? `VIX-based expected move today: <strong>±$${fmt(em.daily, 2)}</strong> (${fmt(em.daily_range[0], 2)} – ${fmt(em.daily_range[1], 2)}) · week ±$${fmt(em.weekly, 2)}`
     : "";
+  renderVol(t);
   list($("biasCautions"), b.cautions);
   if (!b.cautions.length) $("biasCautions").innerHTML = "";
   $("biasDisclaimer").textContent = b.disclaimer;
