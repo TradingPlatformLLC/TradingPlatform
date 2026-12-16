@@ -51,3 +51,21 @@ def test_scan_failure_is_reported(monkeypatch):
     s = main.scan_state
     assert s["running"] is False and s["status"] == "failed"
     assert "valid JSON" in s["error"]
+
+
+
+REAL_TECHNICAL_SUMMARY = main.technical_summary  # the fixture stubs it out for the scan-job tests
+
+
+def test_briefing_gets_all_three_charts_and_the_learned_mix():
+    from backend import learning, user_settings
+    from backend.market_data import demo_series
+    from backend.technicals import analyze
+
+    user_settings.update({"trade_style": "0dte"})
+    tech = analyze(demo_series("SPY"), demo_series("^VIX")).to_dict()
+    tech["frames"] = {"1d": {**tech, "score": 55.0, "label": "Bullish"}, "5d": None}
+    text = REAL_TECHNICAL_SUMMARY(tech, learning.default_model())
+    assert "### 1 Day chart" in text and "### 120 Sessions chart" in text and "### 1 Week" not in text
+    assert "learned chart mix 1 Day +55 x 62%" in text   # 0DTE 50/20/30 over the two charts with a score
+    assert "trades 0DTE" in text

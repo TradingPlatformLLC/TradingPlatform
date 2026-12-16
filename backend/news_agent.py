@@ -132,10 +132,12 @@ async def run_scan(technical_summary: str, todays_events: list[dict], progress=N
         f"Today is {now:%A, %B %d, %Y}, {now:%I:%M %p} ET.\n\n"
         f"## Category scores and findings\n{cat_txt}\n\n"
         f"## Today's scheduled events\n{events_txt}\n\n"
-        f"## SPY technical picture (computed from price data)\n{technical_summary}\n\n"
+        f"## SPY technical picture (computed from price data, three charts)\n{technical_summary}\n\n"
         "Write the daily briefing. Open with the single most important thing for today's SPY session, "
         "then cover the overall tone, the key catalysts and scheduled events, and say whether SPY's "
-        "price action confirms or contradicts the news."
+        "price action confirms or contradicts the news. Judge that by the learned chart mix's technical "
+        "score and the charts with the biggest share for this trader, name the chart levels that matter "
+        "for how they trade, and say when the charts disagree with each other (e.g. 1 Day up, 120 Sessions down)."
     )
     if progress:
         progress(done, total, "Writing the daily summary")

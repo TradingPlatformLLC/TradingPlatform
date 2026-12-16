@@ -60,18 +60,52 @@ def spy_technicals(force: bool = False) -> dict:
     return report
 
 
-def technical_summary(t: dict) -> str:
-    ind, lv = t["indicators"], t["levels"]
+_STYLE_FOCUS = {
+    "0dte": "trades 0DTE options (graded on the day's open-to-close move), so the intraday 1 Day chart "
+            "matters most and the overnight gap matters least",
+    "1-2dte": "trades 1-2 DTE options (graded on the close-to-close move), so today's session and the "
+              "1 Week chart's swing both matter",
+    "weekly": "trades weekly 3-7 DTE options (graded on the move over 5 trading days), so the 1 Week and "
+              "120 Sessions charts matter more than intraday noise",
+}
+
+
+def _chart_lines(name: str, f: dict, score_note: str, prior: str) -> list[str]:
+    ind, lv = f.get("indicators") or {}, f.get("levels") or {}
+    lines = [f"### {name}: technical score {f['score']:+.0f} ({f['label']}){score_note}. Trend: {f['trend']}.",
+             f"SMA20 {ind.get('sma20')}, SMA50 {ind.get('sma50')}, SMA200 {ind.get('sma200')}; EMA9 {ind.get('ema9')}; "
+             f"RSI14 {ind.get('rsi14')}; MACD hist {ind.get('macd_hist')}; ATR14 {ind.get('atr14')}.",
+             f"Nearest supports: {[x['price'] for x in (lv.get('supports') or [])[:3]]}; "
+             f"nearest resistances: {[x['price'] for x in (lv.get('resistances') or [])[:3]]}; "
+             f"{prior} range {lv.get('prior_day_low')}-{lv.get('prior_day_high')}."]
+    lines += [f"Signal: {x['text']}" for x in (f.get("signals") or [])[:6]]
+    return lines
+
+
+def technical_summary(t: dict, model: dict | None = None) -> str:
+    """The SPY chart picture for the AI's daily briefing: all three charts, and the learned mix of
+    them that the overall day score uses, for the way the trader trades."""
+    model = model or learning.load_model()
+    style = learning.trade_style()
+    frames = {s: f for s, f in (t.get("frames") or {}).items() if f}
+    scores = learning.chart_scores(t.get("components"), t["score"], model, {s: f["score"] for s, f in frames.items()})
+    mix = learning.mix_weights(model, scores)
+    mixed = learning.mixed_tech(scores, model)
+    names = learning.SPAN_NAMES
     lines = [
-        f"SPY {t['price']} ({t['change_pct']:+.2f}% today). Trend: {t['trend']}. "
-        f"Technical score {t['score']} ({t['label']}).",
-        f"SMA20 {ind['sma20']}, SMA50 {ind['sma50']}, SMA200 {ind['sma200']}; RSI14 {ind['rsi14']}; "
-        f"MACD hist {ind['macd_hist']}; ATR14 {ind['atr14']}; VIX {ind['vix']}.",
-        f"Nearest supports: {[s['price'] for s in lv['supports'][:3]]}; "
-        f"nearest resistances: {[r['price'] for r in lv['resistances'][:3]]}; "
-        f"prior-day range {lv['prior_day_low']}-{lv['prior_day_high']}.",
+        f"SPY {t['price']} ({t['change_pct']:+.2f}% today). VIX {t['indicators'].get('vix')}.",
+        f"The trader {_STYLE_FOCUS[style]}.",
+        f"Technical score used in the overall day score: {mixed:+.0f} ({label_for(mixed)}) = learned chart mix "
+        + " + ".join(f"{names[s]} {scores[s]:+.0f} x {mix[s] * 100:.0f}%" for s in learning.SPANS if s in mix)
+        + ". The charts with the biggest share are the ones that have best predicted this trader's moves.",
     ]
-    lines += [f"Signal: {s['text']}" for s in t["signals"]]
+    if "1d" in frames:
+        lines += _chart_lines("1 Day chart (5-minute bars, today's session)", frames["1d"], "", "prior-day")
+    if "5d" in frames:
+        lines += _chart_lines("1 Week chart (15-minute bars, last 5 sessions)", frames["5d"], "", "prior-week")
+    learned = f" (learned weights; {t['score']:+.0f} plain)" if round(scores["120"]) != round(t["score"]) else ""
+    lines += _chart_lines("120 Sessions chart (daily bars)", {**t, "score": scores["120"], "label": label_for(scores["120"])},
+                          learned, "prior-day")
     return "\n".join(lines)
 
 

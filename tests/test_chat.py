@@ -184,3 +184,12 @@ def test_the_learned_mix_is_the_default_dashboard_view_and_is_explained():
         assert "1 Day +40 x 50% + 1 Week -10 x 20% + 120 Sessions -20 x 30%" in text
         assert "0DTE (that day's open-to-close move)" in text
     assert "1 Day 50%" not in chat.HOW_SCORES_WORK and "LEARNED CHART MIX" in chat.HOW_SCORES_WORK
+
+
+def test_week_view_is_described_as_a_week():
+    d = dashboard()
+    d["views"] = {"5d": {"technical_score": 40.0, "technical_label": "Bullish", "trend": "Uptrend",
+                         "overall": {"score": 6.0, "label": "Neutral",
+                                     "alignment": {"status": "confirmed", "text": "both up"}},
+                         "bias": {"bias": "Neutral", "confidence": 6, "idea": "Wait.", "cautions": []}}}
+    assert "overall WEEK score" in chat.snapshot(d, None, "dashboard", "", "5d")
