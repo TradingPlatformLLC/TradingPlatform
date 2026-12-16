@@ -34,6 +34,10 @@ class Settings:
     ollama_think: str = os.environ.get("OLLAMA_THINK", "on").strip().lower()
     ollama_num_ctx: int = int(_float("OLLAMA_NUM_CTX", 8192))
     ollama_concurrency: int = max(1, int(_float("OLLAMA_CONCURRENCY", 1)))
+    # Most tokens (thinking + answer) one model call may produce, and the most seconds it may take.
+    # Without a cap a thinking model can keep reasoning past its context window and never finish.
+    ollama_max_tokens: int = max(512, int(_float("OLLAMA_MAX_TOKENS", 6144)))
+    ollama_timeout: float = max(30.0, _float("OLLAMA_TIMEOUT", 300))
     demo_mode: bool = os.environ.get("DEMO_MODE", "0").strip().lower() in {"1", "true", "yes"}
     weight_news: float = _float("WEIGHT_NEWS", 0.55)
     weight_technicals: float = _float("WEIGHT_TECHNICALS", 0.45)

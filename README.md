@@ -119,6 +119,10 @@ window open while you use the app; close it to stop the app.
 - **Speed:** a scan is 9 model calls (one per category plus the summary). On a laptop this can
   take a few minutes; a GPU makes it much faster. If you have spare GPU memory, raise
   `OLLAMA_CONCURRENCY`.
+- **No stuck scans:** each model call may write at most `OLLAMA_MAX_TOKENS` tokens (thinking
+  included) and take at most `OLLAMA_TIMEOUT` seconds. A call that hits either limit is retried
+  with thinking off, so a model that keeps reasoning can't stall the scan. When a scan ends, the bar
+  under the header turns green ("Scan finished") or red ("Scan failed").
 - **Try it without Ollama:** set `DEMO_MODE=1` in `.env` to explore the UI with sample data.
 - **Automatic morning scan:** with `AUTO_SCAN_TIME=08:45` the scan runs each trading day at
   8:45 AM ET while the server is running.

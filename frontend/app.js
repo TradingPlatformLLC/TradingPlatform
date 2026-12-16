@@ -557,22 +557,47 @@ $("learnReset").onclick = async () => {
 function showError(msg) { $("errorBanner").textContent = msg; $("errorBanner").hidden = false; }
 
 function renderScan(s) {
+  const bar = $("scanBar");
   $("scanBtn").disabled = s.running;
   $("scanBtn").textContent = s.running ? "Scanning…" : "Run morning scan";
-  $("scanBar").hidden = !s.running;
+  bar.classList.toggle("done", !s.running && s.status === "done");
+  bar.classList.toggle("failed", !s.running && s.status === "failed");
+  $("scanClose").hidden = s.running;
+  bar.hidden = false;
   if (s.running) {
     $("scanFill").style.width = s.total ? `${(s.step / s.total) * 100}%` : "4%";
     $("scanMsg").textContent = `${s.message}${s.total ? ` (${s.step}/${s.total})` : ""}`;
+  } else if (s.status === "done") {
+    const at = s.finished_at ? new Date(s.finished_at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) : "";
+    const took = s.started_at && s.finished_at ? Math.round((new Date(s.finished_at) - new Date(s.started_at)) / 1000) : null;
+    const dur = took == null ? "" : took >= 60 ? ` in ${Math.floor(took / 60)} min ${took % 60} s` : ` in ${took} s`;
+    $("scanFill").style.width = "100%";
+    $("scanMsg").textContent = `✓ Scan finished${at ? ` at ${at}` : ""}${dur} – dashboard, scores and history are updated`;
+  } else if (s.status === "failed") {
+    $("scanMsg").textContent = "✕ Scan failed – see the message above";
+  } else {
+    bar.hidden = true;
   }
 }
+$("scanClose").onclick = () => { $("scanBar").hidden = true; };
 
+let pollFailures = 0;
 async function pollScan() {
-  const s = await api("/api/scan");
+  let s;
+  try { s = await api("/api/scan"); pollFailures = 0; }
+  catch (e) { // a busy or briefly unreachable server shouldn't freeze the bar: keep checking
+    if (++pollFailures <= 20) setTimeout(pollScan, 4000);
+    else showError(`Lost contact with the app while scanning: ${e.message}`);
+    return;
+  }
   renderScan(s);
   if (s.running) { setTimeout(pollScan, 2500); return; }
   if (s.error) showError(`Scan failed: ${s.error}`);
-  loadDashboard();
-  if (document.querySelector(".tab.active").dataset.tab === "history") loadHistory();
+  else $("errorBanner").hidden = true;
+  await loadDashboard();
+  const tab = document.querySelector(".tab.active").dataset.tab;
+  if (tab === "history") loadHistory();
+  if (tab === "calendar") loadCalendar();
 }
 
 $("scanBtn").onclick = async () => {

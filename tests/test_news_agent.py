@@ -35,7 +35,7 @@ def test_run_scan_pipeline(monkeypatch):
     assert by_key["policy"]["headline"] == "No recent headlines found"
     assert by_key["policy"]["confidence"] == 0.0
     assert by_key["geopolitics"]["sources"][0]["url"] == "https://e.com/a"
-    assert out["summary"] == "Calm day." and steps[-1] == "Done"
+    assert out["summary"] == "Calm day." and steps[-1] == "Daily summary written"
 
 
 def test_scan_stops_early_when_ollama_missing(monkeypatch):

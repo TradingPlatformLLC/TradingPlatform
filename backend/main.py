@@ -26,7 +26,7 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name
 log = logging.getLogger("spy-desk")
 ET = ZoneInfo("America/New_York")
 
-scan_state: dict = {"running": False, "step": 0, "total": 0, "message": "", "error": None,
+scan_state: dict = {"running": False, "status": "idle", "step": 0, "total": 0, "message": "", "error": None,
                     "started_at": None, "finished_at": None}
 calendar_state: dict = {"running": False, "error": None}
 
@@ -132,12 +132,19 @@ def build_dashboard() -> dict:
 
 # ---------------------------------------------------------------- scan job
 
+def save_scan_results(brief: dict, tech: dict) -> None:
+    storage.save("brief_latest", brief)
+    storage.save(f"brief_{today_et().isoformat()}", brief)
+    grade_predictions()
+    learning.record_prediction(brief, tech, learning.load_model())
+
+
 async def run_scan_job() -> None:
     from .news_agent import run_scan
 
     if scan_state["running"]:
         return
-    scan_state.update(running=True, step=0, total=0, message="Starting scan", error=None,
+    scan_state.update(running=True, status="running", step=0, total=0, message="Starting scan", error=None,
                       started_at=datetime.now(ET).isoformat(), finished_at=None)
 
     def progress(step: int, total: int, message: str) -> None:
@@ -158,15 +165,14 @@ async def run_scan_job() -> None:
             tech = await asyncio.to_thread(spy_technicals)
             events = calendar_service.events_on(today_et())
             brief = await run_scan(technical_summary(tech), events, progress)
-            storage.save("brief_latest", brief)
-            storage.save(f"brief_{today_et().isoformat()}", brief)
-            grade_predictions()
-            learning.record_prediction(brief, tech, learning.load_model())
-        scan_state["message"] = "Scan complete"
+            scan_state["message"] = "Saving results and updating score history"
+            await asyncio.to_thread(save_scan_results, brief, tech)
+        scan_state.update(step=scan_state["total"] or 1, total=scan_state["total"] or 1,
+                          message="Scan finished", status="done")
     except Exception as exc:
         log.exception("scan failed")
         scan_state["error"] = f"{type(exc).__name__}: {exc}"
-        scan_state["message"] = "Scan failed"
+        scan_state.update(message="Scan failed", status="failed")
     finally:
         scan_state.update(running=False, finished_at=datetime.now(ET).isoformat())
 
