@@ -1,6 +1,6 @@
 """Exercise the scan pipeline with the news sources and the Ollama calls stubbed out (no network)."""
 import asyncio
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from backend import llm, news_agent, news_sources
 from backend.categories import CATEGORIES
@@ -22,6 +22,8 @@ def test_run_scan_pipeline(monkeypatch):
             score = 150 if "earnings headline" in prompt else 10
             return model_cls(score=score, confidence=0.6, headline="h", rationale="r", key_events=["e"])
         assert "SPY technical picture" in prompt and "+100" in prompt
+        assert "Retail Sales m/m [high] – RESULT: actual +0.6% vs forecast 0.3% (above forecast)" in prompt
+        assert "8:30 AM ET: CPI m/m [high] – forecast 0.2%" in prompt
         return model_cls(summary="Calm day.", key_takeaways=["a"], watch_today=["b"], risks=["c"])
 
     monkeypatch.setattr(news_sources, "collect", fake_collect)
@@ -34,7 +36,12 @@ def test_run_scan_pipeline(monkeypatch):
 
     async def market():  # fetched while the news is scored; only needed for the summary
         order.append("market")
-        return "SPY 600", []
+        today = datetime.now(news_agent.ET).date()
+        return "SPY 600", [
+            {"date": (today - timedelta(days=1)).isoformat(), "time_et": "8:30 AM ET", "title": "Retail Sales m/m",
+             "importance": "high", "result": {"actual": "+0.6%", "forecast": "0.3%", "vs_forecast": "above"}},
+            {"date": today.isoformat(), "time_et": "8:30 AM ET", "title": "CPI m/m", "importance": "high",
+             "forecast": "0.2%"}]
 
     monkeypatch.setattr(llm, "warm_up", fake_warm)
     steps = []

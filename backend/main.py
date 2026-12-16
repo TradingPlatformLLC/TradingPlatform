@@ -17,7 +17,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.responses import HTMLResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import calendar_service, chat, learning, market_data, news_watch, scoring, storage, user_settings
+from . import calendar_service, chat, event_results, learning, market_data, news_watch, scoring, storage, user_settings
 from .config import FRONTEND_DIR, settings
 from .demo_data import sample_brief, sample_news_watch
 from .market_calendar import is_trading_day
@@ -33,6 +33,7 @@ scan_state: dict = {"running": False, "status": "idle", "step": 0, "total": 0, "
 calendar_state: dict = {"running": False, "error": None}
 quick_state: dict = {"running": False, "step": "", "last_run": None, "prices_at": None, "error": None}
 QUICK_TICK_SECONDS = 30  # how often the quick-update timer checks whether one is due
+RESULTS_WAIT = 120  # seconds the daily summary waits for event results still being looked up
 QUICK_STEP_TIMEOUT = 90  # seconds; a slow data source can't keep a quick update "Updating…" forever
 FRESH_SCAN_MINUTES = 60  # a full scan younger than this isn't repeated at start-up or by the auto scan
 
@@ -268,6 +269,7 @@ def build_dashboard() -> dict:
         "technicals": tech,
         "saved_prediction": saved_prediction_summary(),
         "events_today": events_today,
+        "recent_results": [e for e in calendar_service.recent_events(3) if e.get("result")],
         "upcoming_high_impact": upcoming,
         "scan": scan_state,
         "news_watch": current_news_watch(brief),
@@ -291,7 +293,7 @@ async def run_scan_job(trigger: str = "manual") -> None:
     if scan_state["running"]:
         return
     scan_state.update(running=True, status="running", step=0, total=0, message="Starting scan", error=None,
-                      trigger=trigger, history_kept_from=None, timing=None, filled=[], not_saved=None,
+                      trigger=trigger, history_kept_from=None, timing=None, filled=[], not_saved=None, results_found=None,
                       started_at=datetime.now(ET).isoformat(), finished_at=None)
 
     def progress(step: int, total: int, message: str) -> None:
@@ -308,17 +310,29 @@ async def run_scan_job(trigger: str = "manual") -> None:
 
             # The calendar and SPY's charts are only needed for the summary at the end, so they are
             # fetched at the same time as the news is downloaded and scored.
+            # Every full scan refreshes the calendar, then looks up the actual results of events that
+            # have happened (economic releases from the headlines, earnings from Yahoo Finance).
             async def fetch_market():
-                cal = storage.load("calendar") or {}
-                if not (cal.get("updated_at") or "").startswith(today_et().isoformat()):
-                    await run_calendar_job()
                 return await asyncio.to_thread(spy_technicals, True)
 
+            async def fetch_results():
+                await run_calendar_job()
+                try:
+                    found = await event_results.fill_all(calendar_service.fetched_events())
+                    scan_state["results_found"] = found
+                except Exception:
+                    log.exception("looking up event results failed")
+
             market = asyncio.create_task(fetch_market())
+            results = asyncio.create_task(fetch_results())
 
             async def context():
                 t = await market
-                return technical_summary(t), calendar_service.events_on(today_et())
+                try:  # the summary should know today's numbers, but never waits long for them
+                    await asyncio.wait_for(asyncio.shield(results), RESULTS_WAIT)
+                except Exception:
+                    pass
+                return technical_summary(t), calendar_service.recent_events(3) + calendar_service.events_on(today_et())
 
             try:
                 brief = await run_scan(context(), progress)
@@ -326,6 +340,10 @@ async def run_scan_job(trigger: str = "manual") -> None:
                 if not market.done():
                     market.cancel()
             tech = await market
+            try:
+                await results
+            except Exception:
+                pass
             scan_state["timing"] = brief.get("timing")
             scan_state["message"] = "Saving results and updating score history"
             rec = await asyncio.to_thread(save_scan_results, brief, tech)

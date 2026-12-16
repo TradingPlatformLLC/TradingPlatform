@@ -141,16 +141,28 @@ async def run_scan(context, progress=None) -> dict:
         f"{c['rationale']}\n" + "\n".join(f"- {e}" for e in c["key_events"])
         for c in categories_out
     )
-    events_txt = "\n".join(
-        f"- {e.get('time_et') or 'TBD'}: {e['title']} [{e.get('importance', '')}]" for e in todays_events
-    ) or "- No scheduled high-impact events found for today."
+    from .event_results import result_text
+
+    today = now.date().isoformat()
+
+    def ev_line(e):
+        when = e.get("time_et") or "TBD"
+        if e["date"] != today:
+            when = f"{datetime.fromisoformat(e['date']):%a %b %d}, {when}"
+        res = result_text(e.get("result"))
+        return (f"- {when}: {e['title']} [{e.get('importance', '')}]"
+                + (f" – RESULT: {res}" if res else (f" – forecast {e['forecast']}" if e.get("forecast") else "")))
+    past = [e for e in todays_events if e["date"] != today and e.get("result")]  # only past events with a result
+    events_txt = "\n".join(ev_line(e) for e in past + [e for e in todays_events if e["date"] == today]) \
+        or "- No scheduled high-impact events found for today."
     prompt = (
         f"Today is {now:%A, %B %d, %Y}, {now:%I:%M %p} ET.\n\n"
         f"## Category scores and findings\n{cat_txt}\n\n"
-        f"## Today's scheduled events\n{events_txt}\n\n"
+        f"## Today's scheduled events and recent results (actual vs forecast)\n{events_txt}\n\n"
         f"## SPY technical picture (computed from price data, three charts)\n{technical_summary}\n\n"
         "Write the daily briefing. Open with the single most important thing for today's SPY session, "
-        "then cover the overall tone, the key catalysts and scheduled events, and say whether SPY's "
+        "then cover the overall tone, the key catalysts and scheduled events (with the actual results of any "
+        "that have come out, against the forecast), and say whether SPY's "
         "price action confirms or contradicts the news. Judge that by the learned chart mix's technical "
         "score and the charts with the biggest share for this trader, name the chart levels that matter "
         "for how they trade, and say when the charts disagree with each other (e.g. 1 Day up, 120 Sessions down)."

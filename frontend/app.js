@@ -253,11 +253,37 @@ async function quickUpdate() {
 }
 $("quickBtn").onclick = quickUpdate;
 
+// The actual result of an event that has happened (found by the full scan), e.g. "Actual +0.6% · forecast 0.3% · above forecast".
+const VS_TEXT = { above: "above forecast", below: "below forecast", "in line": "in line with forecast" };
+function resultLine(e) {
+  const r = e.result;
+  if (!r) return "";
+  const parts = [`Actual ${r.actual}`, r.forecast ? `forecast ${r.forecast}` : null, r.previous ? `previous ${r.previous}` : null];
+  return parts.filter(Boolean).join(" · ") + (VS_TEXT[r.vs_forecast] ? ` – ${VS_TEXT[r.vs_forecast]}` : "");
+}
+function resultChip(e) {
+  const r = e.result;
+  return r ? `<span class="res-chip ${esc((r.vs_forecast || "").replace(" ", "-"))}">${esc(r.actual)}</span>` : "";
+}
+const tracksResult = (e) => e.source === "econ-feed" || e.source === "yfinance";
+function resultHtml(e) {
+  const r = e.result;
+  if (!r) {
+    return tracksResult(e) ? `<h4>Result</h4><p class="muted small">${e.date < dayIn("America/New_York")
+      ? "Not found yet – the next full scan looks it up again (for up to a week)."
+      : "Once it's out, the next full scan adds the actual number here."}</p>` : "";
+  }
+  return `<h4>Result</h4><div class="numbers result-box">${resultChip(e)} ${esc(resultLine(e))}</div>
+    ${r.summary ? `<p>${esc(r.summary)}</p>` : ""}
+    <p class="muted small">Source: ${esc(r.source || "")}${r.found_at ? `, found ${esc(fmtDateTime(r.found_at))}` : ""}.
+      ${(r.headlines || []).map((h) => h.url ? `<a href="${esc(h.url)}" target="_blank" rel="noopener noreferrer">${esc(h.title)}</a>` : esc(h.title)).join(" · ")}</p>`;
+}
+
 function renderEvents(el, events, withDate, empty) {
   el.innerHTML = (events || []).map((e) => `
     <li class="clickable" ${evAttr(e)}><span class="when">${withDate ? esc(shortDate(e.date)) + "<br>" : ""}${esc(evTime(e))}</span>
       <span class="imp ${esc(e.importance)}">${esc(e.importance)}</span>
-      <span>${esc(evText(e, e.title))}${e.notes ? `<div class="muted small">${esc(evText(e, e.notes))}</div>` : ""}</span></li>`).join("")
+      <span>${esc(evText(e, e.title))} ${resultChip(e)}${e.result ? `<div class="small">${esc(resultLine(e))}</div>` : e.notes ? `<div class="muted small">${esc(evText(e, e.notes))}</div>` : ""}</span></li>`).join("")
     || `<li class="muted">${esc(empty)}</li>`;
 }
 const evTime = (e) => localizeEt(e.time_et || "", e.date);
@@ -727,16 +753,16 @@ function renderCalendar() {
     const shown = evs.length > 4 ? evs.slice(0, 3) : evs;
     html += `<div class="cal-cell ${d.getMonth() !== first.getMonth() ? "other" : ""} ${iso === todayIso ? "today" : ""} ${closed ? "closed" : ""}" data-date="${iso}" title="Click for this day's events">
       <div class="cal-day">${d.getDate()}</div>
-      ${shown.map((e) => `<div class="cal-ev ${e.category === "holiday" ? "holiday" : esc(e.importance)}" ${evAttr(e)} title="${esc(`${e.time_et ? evTime(e) + " – " : ""}${evText(e, e.title)} (click for details)`)}">${esc(evText(e, e.title))}</div>`).join("")}
+      ${shown.map((e) => `<div class="cal-ev ${e.category === "holiday" ? "holiday" : esc(e.importance)}" ${evAttr(e)} title="${esc(`${e.time_et ? evTime(e) + " – " : ""}${evText(e, e.title)}${e.result ? ` – ${resultLine(e)}` : ""} (click for details)`)}">${esc(evText(e, e.title))}${e.result ? ` <b>${esc(e.result.actual)}</b>` : ""}</div>`).join("")}
       ${evs.length > shown.length ? `<div class="cal-more">+${evs.length - shown.length} more</div>` : ""}
     </div>`;
   }
   $("calGrid").innerHTML = html;
 
   const monthEvents = c.events.filter((e) => e.date.startsWith(iso(first).slice(0, 7)));
-  $("calList").innerHTML = `<tr><th>Date</th><th>Time (ET)</th><th>Event</th><th>Impact</th><th>Notes</th></tr>` +
+  $("calList").innerHTML = `<tr><th>Date</th><th>Time (ET)</th><th>Event</th><th>Impact</th><th>Result / notes</th></tr>` +
     (monthEvents.map((e) => `<tr class="clickable" ${evAttr(e)}><td>${esc(shortDate(e.date))}</td><td>${esc(evTime(e))}</td><td>${esc(evText(e, e.title))}</td>
-      <td><span class="imp ${esc(e.importance)}">${esc(e.importance)}</span></td><td class="muted">${esc(e.notes || "")}</td></tr>`).join("")
+      <td><span class="imp ${esc(e.importance)}">${esc(e.importance)}</span></td><td>${e.result ? `${resultChip(e)} <span class="small">${esc(resultLine(e))}</span>` : `<span class="muted">${esc(e.notes || "")}</span>`}</td></tr>`).join("")
      || `<tr><td colspan="5" class="muted">No events this month.</td></tr>`);
 }
 const pad2 = (n) => String(n).padStart(2, "0");
@@ -789,6 +815,7 @@ function openEvent(e, anchor) {
       ${e.time_et ? `<span>· ${esc(evTime(e))}</span>` : ""}</div>
     <h3 id="modalTitle">${esc(evText(e, e.title))}</h3>
     ${numbers}
+    ${resultHtml(e)}
     <h4>What it is and why it matters for SPY</h4>
     <p>${esc(evText(e, e.about))}</p>
     ${relatedNews(e)}
@@ -1341,7 +1368,9 @@ function renderScan(s) {
       : s.history_kept_from
       ? `dashboard and scores are updated. Score History keeps today's first scan (${fmtTime(s.history_kept_from)})`
         + (s.filled?.length ? ` and added the ${s.filled.map((x) => FRAME_INFO[x].name).join(" and ")} score it was missing` : "")
-      : "dashboard, scores and history are updated") + timingText(s.timing);
+      : "dashboard, scores and history are updated")
+      + ((n) => n ? ` · ${n} event result${n === 1 ? "" : "s"} added to the calendar` : "")((s.results_found?.earnings || 0) + (s.results_found?.releases || 0))
+      + timingText(s.timing);
   } else if (s.status === "failed") {
     $("scanMsg").textContent = "✕ Scan failed – see the message above";
   } else if (s.status === "skipped") {
