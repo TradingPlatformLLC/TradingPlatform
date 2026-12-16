@@ -22,7 +22,7 @@ your own computer.
 - **Catalyst categories**, each scored with confidence, headline, rationale and sources (click a card).
 - Today's events, upcoming high-impact events, and a score history chart.
 
-**SPY Analysis** — price chart with SMA 20/50/200, technical score breakdown, signals
+**SPY Analysis** — price chart you can switch between **1 Day** (1-minute, with VWAP, previous close and shaded pre-market/after-hours), **1 Week** (last 5 sessions, 5-minute) and **120 Sessions** (daily, with SMA 20/50/200), technical score breakdown, signals
 (support breaks, breakouts, MA crosses, VIX spikes), key levels and indicators.
 
 **Calendar** — month view and list of market-moving dates: CPI/PPI/PCE, jobs, FOMC, mega-cap

@@ -20,13 +20,13 @@ from .config import settings
 
 log = logging.getLogger(__name__)
 ET = ZoneInfo("America/New_York")
-_CACHE: dict[str, tuple[float, pd.DataFrame, dict | None]] = {}
+_CACHE: dict[str, tuple[float, pd.DataFrame, dict | None, pd.DataFrame | None]] = {}
 CACHE_SECONDS = 300  # SPY quotes refresh every 5 minutes (a quick update always fetches fresh)
 OPEN, CLOSE = dtime(9, 30), dtime(16, 0)
 SETTLED = dtime(16, 15)  # after this, Yahoo's daily bar holds the official close
 
 
-def _download(symbol: str, period: str = "2y") -> tuple[pd.DataFrame, dict | None]:
+def _download(symbol: str, period: str = "2y") -> tuple[pd.DataFrame, dict | None, pd.DataFrame | None]:
     import yfinance as yf
 
     t = yf.Ticker(symbol)
@@ -39,8 +39,9 @@ def _download(symbol: str, period: str = "2y") -> tuple[pd.DataFrame, dict | Non
         intraday = t.history(period="5d", interval="1m", prepost=True, auto_adjust=False)
     except Exception as exc:  # the daily data alone is still usable
         log.warning("intraday download failed for %s: %s", symbol, exc)
-        return df, None
-    return apply_intraday(df, intraday)
+        return df, None, None
+    df, quote = apply_intraday(df, intraday)
+    return df, quote, normalize_intraday(intraday)
 
 
 def _session(ts: pd.Timestamp) -> str:
@@ -48,16 +49,24 @@ def _session(ts: pd.Timestamp) -> str:
     return "pre-market" if t < OPEN else "regular" if t < CLOSE else "after-hours"
 
 
+def normalize_intraday(intraday: pd.DataFrame | None) -> pd.DataFrame | None:
+    """1-minute bars with a New York time index, or None."""
+    if intraday is None or intraday.empty:
+        return None
+    bars = intraday[["Open", "High", "Low", "Close", "Volume"]].dropna()
+    if bars.empty:
+        return None
+    idx = pd.to_datetime(bars.index)
+    bars.index = idx.tz_convert(ET) if idx.tz is not None else idx.tz_localize(ET)
+    return bars
+
+
 def apply_intraday(daily: pd.DataFrame, intraday: pd.DataFrame | None,
                    now: datetime | None = None) -> tuple[pd.DataFrame, dict | None]:
     """Bring the last daily bar up to date from 1-minute bars and build the latest quote."""
-    if intraday is None or intraday.empty:
+    bars = normalize_intraday(intraday)
+    if bars is None:
         return daily, None
-    bars = intraday[["Open", "High", "Low", "Close", "Volume"]].dropna()
-    if bars.empty:
-        return daily, None
-    idx = pd.to_datetime(bars.index)
-    bars.index = idx.tz_convert(ET) if idx.tz is not None else idx.tz_localize(ET)
     now = now or datetime.now(ET)
 
     df = daily.copy()
@@ -126,8 +135,8 @@ def get_daily(symbol: str, force: bool = False) -> tuple[pd.DataFrame, str]:
     if hit and not force and time.time() - hit[0] < CACHE_SECONDS:
         return hit[1], "cache"
     try:
-        df, quote = _download(symbol)
-        _CACHE[symbol] = (time.time(), df, quote)
+        df, quote, intraday = _download(symbol)
+        _CACHE[symbol] = (time.time(), df, quote, intraday)
         return df, "live"
     except Exception as exc:  # network blocked, Yahoo outage, etc.
         log.warning("market data download failed for %s: %s", symbol, exc)
@@ -143,3 +152,87 @@ def latest_quote(symbol: str) -> dict | None:
         return None
     fetched = datetime.fromtimestamp(hit[0], ET).isoformat()
     return {**hit[2], "fetched_at": fetched} if hit[2] else {"fetched_at": fetched}
+
+
+def demo_intraday(symbol: str = "SPY", days: int = 5, seed: int = 3) -> pd.DataFrame:
+    """Synthetic 1-minute bars (4 AM - 8 PM ET) for the last `days` sessions of the demo series."""
+    daily = demo_series(symbol)
+    rng = np.random.default_rng(seed)
+    frames = []
+    for i in range(len(daily) - days, len(daily)):
+        day, prev, row = daily.index[i], float(daily["Close"].iloc[i - 1]), daily.iloc[i]
+        start = pd.Timestamp(day.date(), tz=ET) + pd.Timedelta(hours=4)
+        idx = pd.date_range(start, periods=16 * 60, freq="1min")
+        n = len(idx)
+        walk = np.cumsum(rng.normal(0, 1, n))
+        bridge = walk - np.linspace(0, 1, n) * walk[-1]  # starts and ends at 0
+        path = np.linspace(prev, float(row["Close"]), n) + bridge * prev * 0.0004
+        reg = (idx.time >= OPEN) & (idx.time < CLOSE)
+        vol = np.where(reg, rng.integers(60_000, 260_000, n), rng.integers(500, 9_000, n))
+        frames.append(pd.DataFrame({"Open": path, "High": path * 1.0002, "Low": path * 0.9998,
+                                    "Close": path, "Volume": vol}, index=idx))
+    return pd.concat(frames)
+
+
+def _clock(ts) -> str:  # "9:35 AM" (strftime's %-I isn't available on Windows)
+    return f"{ts.hour % 12 or 12}:{ts.minute:02d} {'AM' if ts.hour < 12 else 'PM'}"
+
+
+def _md(ts) -> str:  # "Mon 12/14"
+    return f"{ts:%a} {ts.month}/{ts.day}"
+
+
+def _mon_day(ts) -> str:  # "Dec 14"
+    return f"{ts:%b} {ts.day}"
+
+
+def _vwap(day_bars: pd.DataFrame) -> pd.Series:
+    """Volume-weighted average price from the open; empty before it."""
+    reg = (day_bars.index.time >= OPEN) & (day_bars.index.time < CLOSE)
+    typical = (day_bars["High"] + day_bars["Low"] + day_bars["Close"]) / 3
+    pv = (typical * day_bars["Volume"]).where(reg, 0).cumsum()
+    vol = day_bars["Volume"].where(reg, 0).cumsum()
+    return (pv / vol).where(reg & (vol > 0))
+
+
+def intraday_chart(symbol: str, span: str) -> dict:
+    """Chart rows for the SPY page: span '1d' (latest session, 1-minute, extended hours included)
+    or '5d' (last 5 sessions, 5-minute, regular hours)."""
+    if settings.demo_mode:
+        bars, daily = demo_intraday(symbol), demo_series(symbol)
+    else:
+        daily, _ = get_daily(symbol)
+        hit = _CACHE.get(symbol)
+        bars = hit[3] if hit else None
+    if bars is None or bars.empty:
+        return {"span": span, "rows": [], "prev_close": None}
+    days = sorted(set(bars.index.date))
+    rows = []
+    if span == "1d":
+        day = days[-1]
+        b = bars[bars.index.date == day]
+        vwap = _vwap(b)
+        for ts, r in b.iterrows():
+            rows.append({"t": ts.isoformat(), "label": _clock(ts), "close": round(float(r["Close"]), 2),
+                         "vwap": None if pd.isna(vwap[ts]) else round(float(vwap[ts]), 2),
+                         "ext": not (OPEN <= ts.time() < CLOSE)})
+        prior = daily["Close"][daily.index < pd.Timestamp(day)]
+        prev_close = round(float(prior.iloc[-1]), 2) if len(prior) else None
+        title = f"{pd.Timestamp(day):%A}, {_mon_day(pd.Timestamp(day))}"
+    else:
+        keep = days[-5:]
+        for day in keep:
+            b = bars[(bars.index.date == day) & (bars.index.time >= OPEN) & (bars.index.time < CLOSE)]
+            if b.empty:
+                continue
+            b5 = b.resample("5min").agg({"Open": "first", "High": "max", "Low": "min",
+                                         "Close": "last", "Volume": "sum"}).dropna()
+            vwap = _vwap(b5)
+            for ts, r in b5.iterrows():
+                rows.append({"t": ts.isoformat(), "label": f"{_md(ts)} {_clock(ts)}",
+                             "day": _md(ts), "close": round(float(r["Close"]), 2),
+                             "vwap": None if pd.isna(vwap[ts]) else round(float(vwap[ts]), 2), "ext": False})
+        prior = daily["Close"][daily.index < pd.Timestamp(keep[0])]
+        prev_close = round(float(prior.iloc[-1]), 2) if len(prior) else None
+        title = f"{_mon_day(pd.Timestamp(keep[0]))} – {_mon_day(pd.Timestamp(keep[-1]))}"
+    return {"span": span, "title": title, "rows": rows, "prev_close": prev_close}
