@@ -42,6 +42,13 @@ HOW_SCORES_WORK = f"""HOW THE APP'S NUMBERS ARE MADE (use this to explain; never
    data. Five parts, each -100..+100: Trend 30%, Momentum 20%, Short-term 15%, Support/resistance 20%,
    Volatility (VIX) 15%. The snapshot lists every rule that added or removed points for each part.
    The learned technical score multiplies each part by its learned bullish/bearish multiplier first.
+   The same five parts are also scored separately for each chart on the SPY page: "1 Day" uses 5-minute
+   bars (extended hours included), "1 Week" 15-minute bars, "120 Sessions" daily bars. On the intraday
+   charts the moving averages, RSI and MACD are per bar (e.g. SMA200 = 200 five-minute bars), the
+   short-term return is the last hour (1 Day) or last day (1 Week) judged against a normal move of that
+   length, the prior range is the prior day (1 Day) or prior week (1 Week), and "near the high/low" uses
+   the session (1 Day) or 5-day (1 Week) range. VIX is the same on all three. Only the daily (120 Sessions)
+   score feeds the overall day score and the learning; the 1 Day and 1 Week scores use plain weights.
 
 4. Overall day score = (news x news weight + technicals x technical weight) / total weight, using the
    learned blend. If news and technicals point opposite ways (both at least 15 points), the result is
@@ -106,6 +113,9 @@ def _prediction_detail(p: dict, names: dict) -> list[str]:
                    + (f". {why}" if why else ""))
     if not p.get("tech_components"):
         out.append("- The chart-part breakdown wasn't saved for this day.")
+    for span, f in (p.get("tech_frames") or {}).items():
+        out.append(f"- {CHARTS.get(span, span)} chart score then: {_signed(f['score'])} ("
+                   + ", ".join(f"{c['name'].split(' (')[0]} {_signed(c['score'])}" for c in f["components"]) + ")")
     if p.get("tech_indicators"):
         out.append("Indicators then: " + ", ".join(f"{k} {v}" for k, v in p["tech_indicators"].items() if v is not None))
     for c in p.get("categories", []):
@@ -116,12 +126,19 @@ def _prediction_detail(p: dict, names: dict) -> list[str]:
     return out
 
 
-def snapshot(dash: dict, history: dict | None, page: str, asked: str = "") -> str:
+CHARTS = {"1d": "1 Day (5-minute bars)", "5d": "1 Week (15-minute bars)", "120": "120 Sessions (daily bars)"}
+
+
+def snapshot(dash: dict, history: dict | None, page: str, asked: str = "", chart: str | None = None) -> str:
     """Everything the app is showing, as compact text for the model."""
     o, t, brief = dash["overall"], dash["technicals"], dash.get("brief")
     now = datetime.fromisoformat(dash["as_of"])
     out = [f"APP SNAPSHOT – {now:%A %B %d, %Y %I:%M %p} ET. The trader is looking at the "
-           f"{PAGES.get(page, 'Dashboard')} page." + (" DEMO MODE: all data is sample data." if dash.get("demo_mode") else "")]
+           f"{PAGES.get(page, 'Dashboard')} page"
+           + (f", with the {CHARTS[chart]} chart and its technical breakdown showing" if page == "spy" and chart in CHARTS else "")
+           + "." + (" DEMO MODE: all data is sample data." if dash.get("demo_mode") else "")
+           + (" Questions about a chart part mean that chart's breakdown unless they say otherwise."
+              if page == "spy" and chart in CHARTS else "")]
 
     out.append(f"\n## Overall day score {_signed(o['score'])} ({o['label']})\n"
                f"News score {_signed(o['news_score'])} x weight {o['weights']['news']:.2f}; technical score "
@@ -191,6 +208,21 @@ def snapshot(dash: dict, history: dict | None, page: str, asked: str = "") -> st
                    f"±{em['weekly']} this week")
     if t.get("signals"):
         out.append("Signals: " + "; ".join(f"{s['text']} ({s['tone']})" for s in t["signals"]))
+    for span, f in (t.get("frames") or {}).items():
+        if not f:
+            out.append(f"\n## {CHARTS[span]} technical score: not available (not enough intraday data)")
+            continue
+        fi = f["indicators"]
+        out.append(f"\n## {CHARTS[span]} technical score {_signed(f['score'])} ({f['label']}), trend {f['trend']}, "
+                   f"latest bar {f.get('as_of', '?')}, price {f['price']}")
+        for c in f["components"]:
+            out.append(f"### {c['name']}: {_signed(c['score'])} (weight {c['weight'] * 100:.0f}%)")
+            out += [f"- {r}" for r in c.get("reasons") or [c.get("detail", "")]]
+        out.append(f"Indicators on these bars: SMA20 {_n(fi['sma20'])}, SMA50 {_n(fi['sma50'])}, SMA200 {_n(fi['sma200'])}, "
+                   f"EMA9 {_n(fi['ema9'])}, EMA21 {_n(fi['ema21'])}, RSI14 {_n(fi['rsi14'], 1)}, "
+                   f"MACD hist {_n(fi['macd_hist'], 3)}, ATR14 {_n(fi['atr14'])}")
+        if f.get("signals"):
+            out.append("Signals: " + "; ".join(f"{s['text']} ({s['tone']})" for s in f["signals"]))
 
     # --- calendar
     ev = dash.get("events_today") or []

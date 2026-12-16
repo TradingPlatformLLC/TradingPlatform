@@ -21,6 +21,7 @@ from .config import settings
 log = logging.getLogger(__name__)
 ET = ZoneInfo("America/New_York")
 _CACHE: dict[str, tuple[float, pd.DataFrame, dict | None, pd.DataFrame | None]] = {}
+_CACHE15: dict[str, pd.DataFrame] = {}  # a month of 15-minute bars, for the 1-week view's indicators
 CACHE_SECONDS = 300  # SPY quotes refresh every 5 minutes (a quick update always fetches fresh)
 OPEN, CLOSE = dtime(9, 30), dtime(16, 0)
 SETTLED = dtime(16, 15)  # after this, Yahoo's daily bar holds the official close
@@ -41,6 +42,13 @@ def _download(symbol: str, period: str = "2y") -> tuple[pd.DataFrame, dict | Non
         log.warning("intraday download failed for %s: %s", symbol, exc)
         return df, None, None
     df, quote = apply_intraday(df, intraday)
+    if not symbol.startswith("^"):
+        try:  # longer history for the 1-week view, so its 200-bar average etc. have enough bars
+            m15 = normalize_intraday(t.history(period="1mo", interval="15m", auto_adjust=False))
+            if m15 is not None:
+                _CACHE15[symbol] = m15
+        except Exception as exc:
+            log.warning("15-minute download failed for %s: %s", symbol, exc)
     return df, quote, normalize_intraday(intraday)
 
 
@@ -228,11 +236,11 @@ def _vwap(day_bars: pd.DataFrame) -> pd.Series:
     return (pv / vol).where(reg & (vol > 0))
 
 
-def intraday_chart(symbol: str, span: str) -> dict:
-    """Candles for the SPY page: span '1d' = latest session in 5-minute candles, pre-market and
-    after-hours included; '5d' = last 5 sessions in 15-minute candles, regular hours only.
-    Indicators are computed over all 5 days so the first candles already have values."""
-    from .chart_data import add_vwap, resample, to_rows, with_indicators
+def frame_bars(symbol: str, span: str) -> tuple[pd.DataFrame | None, pd.DataFrame]:
+    """The bars behind a chart view, with history before it for the indicators: '1d' = 5-minute
+    candles over the last 5 sessions (extended hours included); '5d' = 15-minute regular-hours
+    candles, a month of them when available. Returns (bars or None, daily bars)."""
+    from .chart_data import resample
 
     if settings.demo_mode:
         bars, daily = demo_intraday(symbol), demo_series(symbol)
@@ -241,17 +249,71 @@ def intraday_chart(symbol: str, span: str) -> dict:
         hit = _CACHE.get(symbol)
         bars = hit[3] if hit else None
     if bars is None or bars.empty:
-        return {"span": span, "rows": [], "prev_close": None}
-
+        return None, daily
+    if span == "1d":
+        return resample(bars, 5), daily
     regular = (bars.index.time >= OPEN) & (bars.index.time < CLOSE)
+    candles = resample(bars[regular], 15)
+    longer = None if settings.demo_mode else _CACHE15.get(symbol)
+    if longer is not None and len(candles):
+        first = candles.index[0].date()
+        older = longer[(longer.index.date < first) & (longer.index.time >= OPEN) & (longer.index.time < CLOSE)]
+        candles = pd.concat([older, candles])
+    return candles, daily
+
+
+def frame_technicals(symbol: str, span: str, vix: pd.DataFrame | None) -> dict | None:
+    """The technical score for the 1-day ('1d') or 1-week ('5d') chart, scored on its own bars."""
+    from .technicals import analyze
+
+    bars, daily = frame_bars(symbol, span)
+    if bars is None or len(bars) < 30:
+        return None
     days = sorted(set(bars.index.date))
     last_day = days[-1]
+    before = daily[daily.index < pd.Timestamp(last_day)]
+    if before.empty:
+        return None
     if span == "1d":
-        candles = resample(bars, 5)
-        keep_days = [last_day]
+        today = bars[bars.index.date == last_day]
+        reg = today[(today.index.time >= OPEN) & (today.index.time < CLOSE)]
+        today = reg if len(reg) else today  # the regular session's range, as the chart's session lines show
+        ref = before.iloc[-1]
+        ctx = {"ref_high": ref["High"], "ref_low": ref["Low"], "ref_close": ref["Close"], "ref_name": "prior-day",
+               "ext_high": today["High"].max(), "ext_low": today["Low"].min(), "ext_name": "session"}
     else:
-        candles = resample(bars[regular], 15)
-        keep_days = days[-5:]
+        week = days[-5:]
+        wk = bars[pd.Series(bars.index.date, index=bars.index).isin(week).to_numpy()]
+        prior = daily[daily.index < pd.Timestamp(week[0])].tail(5)
+        if prior.empty:
+            return None
+        ctx = {"ref_high": prior["High"].max(), "ref_low": prior["Low"].min(), "ref_close": prior["Close"].iloc[-1],
+               "ref_name": "prior-week", "ext_high": wk["High"].max(), "ext_low": wk["Low"].min(), "ext_name": "5-day"}
+    ctx["prev_close"] = float(before["Close"].iloc[-1])
+    report = analyze(bars, vix, frame=span, context=ctx).to_dict()
+    report.pop("history", None)
+    report.pop("expected_move", None)
+    report["as_of"] = bars.index[-1].isoformat()
+    return report
+
+
+def intraday_chart(symbol: str, span: str) -> dict:
+    """Candles for the SPY page: span '1d' = latest session in 5-minute candles, pre-market and
+    after-hours included; '5d' = last 5 sessions in 15-minute candles, regular hours only.
+    Indicators are computed over the history before them so the first candles already have values."""
+    from .chart_data import add_vwap, to_rows, with_indicators
+
+    candles, daily = frame_bars(symbol, span)
+    if candles is None or candles.empty:
+        return {"span": span, "rows": [], "prev_close": None}
+    if settings.demo_mode:
+        bars = demo_intraday(symbol)
+    else:
+        hit = _CACHE.get(symbol)
+        bars = hit[3] if hit else candles
+    days = sorted(set(candles.index.date))
+    last_day = days[-1]
+    keep_days = [last_day] if span == "1d" else days[-5:]
     reg_mask = pd.Series((candles.index.time >= OPEN) & (candles.index.time < CLOSE), index=candles.index)
     candles = with_indicators(add_vwap(candles, reg_mask))
     candles = candles[pd.Series(candles.index.date, index=candles.index).isin(keep_days)]

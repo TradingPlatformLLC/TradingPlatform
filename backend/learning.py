@@ -131,6 +131,14 @@ def record_prediction(brief: dict, tech: dict, model: dict, now: datetime | None
     return rec
 
 
+def _frame_record(f: dict) -> dict:
+    return {"score": f["score"], "label": f.get("label"), "trend": f.get("trend"), "price": f.get("price"),
+            "as_of": f.get("as_of"),
+            "components": [{"key": c.get("key"), "name": c["name"], "score": c["score"], "weight": c["weight"],
+                            "detail": c.get("detail", ""), "reasons": c.get("reasons", [])} for c in f["components"]],
+            "indicators": {k: (f.get("indicators") or {}).get(k) for k in INDICATOR_KEYS}}
+
+
 def make_prediction(brief: dict, tech: dict, model: dict, now: datetime) -> dict:
     """A scan's prediction record (not saved)."""
     comps = [{"key": c.get("key") or c["name"], "name": c["name"], "score": c["score"], "weight": c["weight"],
@@ -148,6 +156,9 @@ def make_prediction(brief: dict, tech: dict, model: dict, now: datetime) -> dict
         "tech_components": comps,
         "tech_indicators": {k: tech.get("indicators", {}).get(k) for k in INDICATOR_KEYS},
         "tech_trend": tech.get("trend"),
+        # The 1-day and 1-week charts' own breakdowns at scan time (saved for the record; the overall score
+        # and the learning use the daily one above).
+        "tech_frames": {span: _frame_record(f) for span, f in (tech.get("frames") or {}).items() if f},
         "overall": overall,
         "label": label_for(overall),
         "spy_at_scan": tech.get("price"),
@@ -380,7 +391,11 @@ def _demo_today(model: dict) -> dict:
     from .market_data import demo_series
     from .technicals import analyze
 
-    tech = analyze(demo_series(settings.ticker), demo_series("^VIX")).to_dict()
+    from .market_data import frame_technicals
+
+    vix = demo_series("^VIX")
+    tech = analyze(demo_series(settings.ticker), vix).to_dict()
+    tech["frames"] = {span: frame_technicals(settings.ticker, span, vix) for span in ("1d", "5d")}
     now = datetime.now(ET).replace(hour=8, minute=45, second=0, microsecond=0)
     return make_prediction(sample_brief(), tech, model, now)
 
