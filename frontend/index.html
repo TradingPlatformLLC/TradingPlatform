@@ -116,7 +116,14 @@
     <section id="tab-spy" class="tabpane">
       <div class="grid-2">
         <div class="card">
-          <div class="card-title">SPY daily – last 120 sessions <span class="muted small" id="dataSource"></span></div>
+          <div class="chart-head">
+            <div class="card-title"><span id="chartTitle">SPY daily – last 120 sessions</span> <span class="muted small" id="dataSource"></span></div>
+            <div class="seg" id="chartSpan" role="tablist" aria-label="Chart range">
+              <button data-span="1d" role="tab">1 Day</button>
+              <button data-span="5d" role="tab">1 Week</button>
+              <button data-span="120" role="tab">120 Sessions</button>
+            </div>
+          </div>
           <div class="spy-live" id="spyLive"></div>
           <div class="legend" id="priceLegend"></div>
           <div id="priceChart" class="chart"></div>

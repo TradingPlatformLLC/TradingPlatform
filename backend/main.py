@@ -19,7 +19,7 @@ from . import calendar_service, learning, news_watch, scoring, storage
 from .config import FRONTEND_DIR, settings
 from .demo_data import sample_brief, sample_news_watch
 from .market_calendar import is_trading_day
-from .market_data import get_daily, latest_quote
+from .market_data import get_daily, intraday_chart, latest_quote
 from .technicals import analyze
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -302,6 +302,13 @@ async def dashboard():
 @app.get("/api/spy")
 async def spy():
     return await asyncio.to_thread(spy_technicals)
+
+
+@app.get("/api/spy/intraday")
+async def spy_intraday(span: str = "1d"):
+    if span not in ("1d", "5d"):
+        raise HTTPException(400, "span must be 1d or 5d")
+    return await asyncio.to_thread(intraday_chart, settings.ticker, span)
 
 
 @app.post("/api/scan")

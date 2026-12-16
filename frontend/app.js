@@ -243,11 +243,13 @@ function showTip(html, x, y) {
 const hideTip = () => { tip.hidden = true; };
 
 /** Line chart: series = [{key, label, color, width}], rows = [{date, ...values}] */
-function lineChart(el, rows, series, { zeroLine = false, yDomain = null, valueFmt = (v) => fmt(v, 2) } = {}) {
+function lineChart(el, rows, series, { zeroLine = false, yDomain = null, valueFmt = (v) => fmt(v, 2),
+  xTicks = null, tipTitle = (r) => r.date, hlines = [], shade = null, separators = [] } = {}) {
   const W = el.clientWidth || 600, H = el.clientHeight || 300;
   const m = { l: 48, r: 12, t: 8, b: 24 };
   if (!rows.length) { el.innerHTML = "<div class='muted small'>No data yet.</div>"; return; }
-  const vals = rows.flatMap((r) => series.map((s) => r[s.key])).filter((v) => v !== null && v !== undefined);
+  const vals = rows.flatMap((r) => series.map((s) => r[s.key])).filter((v) => v !== null && v !== undefined)
+    .concat(hlines.map((h) => h.value).filter((v) => v != null));
   let [lo, hi] = yDomain || [Math.min(...vals), Math.max(...vals)];
   if (!yDomain) { const pad = (hi - lo) * 0.06 || 1; lo -= pad; hi += pad; }
   const x = (i) => m.l + (rows.length === 1 ? (W - m.l - m.r) / 2 : (i / (rows.length - 1)) * (W - m.l - m.r));
@@ -256,10 +258,35 @@ function lineChart(el, rows, series, { zeroLine = false, yDomain = null, valueFm
   for (let i = 0; i <= ticks; i++) {
     const v = lo + (i / ticks) * (hi - lo);
     grid.push(`<line x1="${m.l}" x2="${W - m.r}" y1="${y(v)}" y2="${y(v)}"/>`);
-    grid.push(`<text x="${m.l - 6}" y="${y(v) + 4}" text-anchor="end">${Math.round(v)}</text>`);
+    const dec = hi - lo < 4 ? 2 : hi - lo < 20 ? 1 : 0;  // tight intraday ranges need decimals
+    grid.push(`<text x="${m.l - 6}" y="${y(v) + 4}" text-anchor="end">${v.toFixed(dec)}</text>`);
   }
-  const xl = [0, Math.floor(rows.length / 2), rows.length - 1].filter((v, i, a) => a.indexOf(v) === i)
-    .map((i) => `<text x="${x(i)}" y="${H - 6}" text-anchor="middle">${esc(rows[i].date.slice(5))}</text>`).join("");
+  const ticks_ = xTicks ? xTicks(rows) : [0, Math.floor(rows.length / 2), rows.length - 1]
+    .filter((v, i, a) => a.indexOf(v) === i).map((i) => ({ i, text: rows[i].date.slice(5) }));
+  const xl = ticks_.map(({ i, text }, k) => {
+    const anchor = k === 0 && x(i) < m.l + 30 ? "start" : x(i) > W - m.r - 30 ? "end" : "middle";
+    return `<text x="${x(i)}" y="${H - 6}" text-anchor="${anchor}">${esc(text)}</text>`;
+  }).join("");
+  // Shaded stretches (e.g. pre-market / after-hours) and vertical separators (e.g. between days).
+  let shades = "";
+  if (shade) {
+    let start = null;
+    const step = rows.length > 1 ? (W - m.l - m.r) / (rows.length - 1) : 0;
+    rows.forEach((r, i) => {
+      const on = shade(r);
+      if (on && start === null) start = i;
+      if ((!on || i === rows.length - 1) && start !== null) {
+        const end = on ? i : i - 1;
+        const x0 = Math.max(m.l, x(start) - step / 2), x1 = Math.min(W - m.r, x(end) + step / 2);
+        shades += `<rect class="ext-shade" x="${x0}" y="${m.t}" width="${Math.max(0, x1 - x0)}" height="${H - m.t - m.b}"/>`;
+        start = null;
+      }
+    });
+  }
+  const seps = separators.map((i) => `<line class="day-sep" x1="${x(i)}" x2="${x(i)}" y1="${m.t}" y2="${H - m.b}"/>`).join("");
+  const hl = hlines.filter((h) => h.value != null).map((h) => `
+    <line x1="${m.l}" x2="${W - m.r}" y1="${y(h.value)}" y2="${y(h.value)}" stroke="${h.color}" stroke-dasharray="4 4" stroke-width="1"/>
+    <text class="hline-label" x="${W - m.r - 4}" y="${y(h.value) - 4}" text-anchor="end" fill="${h.color}">${esc(h.label)} ${fmt(h.value, 2)}</text>`).join("");
   const paths = series.map((s) => {
     let d = "", pen = false;
     rows.forEach((r, i) => {
@@ -271,12 +298,12 @@ function lineChart(el, rows, series, { zeroLine = false, yDomain = null, valueFm
   }).join("");
   const zero = zeroLine ? `<line x1="${m.l}" x2="${W - m.r}" y1="${y(0)}" y2="${y(0)}" stroke="#666" stroke-dasharray="3 3"/>` : "";
   el.innerHTML = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(series.map((s) => s.label).join(", "))} chart">
-    <g class="grid axis">${grid.join("")}${xl}</g>${zero}${paths}
+    ${shades}<g class="grid axis">${grid.join("")}${xl}</g>${seps}${zero}${hl}${paths}
     <line class="xhair" y1="${m.t}" y2="${H - m.b}" stroke="#777" stroke-width="1" visibility="hidden"/>
     <g class="dots"></g>
-    <rect x="${m.l}" y="${m.t}" width="${W - m.l - m.r}" height="${H - m.t - m.b}" fill="transparent"/></svg>`;
+    <rect class="hit" x="${m.l}" y="${m.t}" width="${W - m.l - m.r}" height="${H - m.t - m.b}" fill="transparent"/></svg>`;
   const svg = el.querySelector("svg"), xh = svg.querySelector(".xhair"), dots = svg.querySelector(".dots");
-  const hit = svg.querySelector("rect");
+  const hit = svg.querySelector("rect.hit");
   hit.addEventListener("mousemove", (ev) => {
     const box = svg.getBoundingClientRect();
     const px = ((ev.clientX - box.left) / box.width) * W;
@@ -285,7 +312,7 @@ function lineChart(el, rows, series, { zeroLine = false, yDomain = null, valueFm
     xh.setAttribute("x1", x(i)); xh.setAttribute("x2", x(i)); xh.setAttribute("visibility", "visible");
     dots.innerHTML = series.filter((s) => r[s.key] != null).map((s) =>
       `<circle cx="${x(i)}" cy="${y(r[s.key])}" r="4" fill="${s.color}" stroke="#191919" stroke-width="2"/>`).join("");
-    showTip(`<strong>${esc(r.date)}</strong>` + series.map((s) =>
+    showTip(`<strong>${esc(tipTitle(r))}</strong>` + series.map((s) =>
       `<div class="row"><span><i style="display:inline-block;width:10px;height:2px;background:${s.color};vertical-align:middle;margin-right:6px"></i>${esc(s.label)}</span><span>${r[s.key] == null ? "–" : valueFmt(r[s.key])}</span></div>`).join(""),
       ev.clientX, ev.clientY);
   });
@@ -312,17 +339,90 @@ function spyLiveHtml(t) {
   return parts.join("");
 }
 
+/* Price chart range: today (1-minute), the last 5 sessions (5-minute) or 120 daily sessions. */
+let chartSpan = localStorage.getItem("spyChartSpan") || "120";
+const intraCache = {};
+const legend = (series, extra = "") => {
+  $("priceLegend").innerHTML = series.map((s) => `<span><i style="background:${s.color}"></i>${s.label}</span>`).join("") + extra;
+};
+
+async function renderPriceChart(refetch) {
+  document.querySelectorAll("#chartSpan button").forEach((b) => {
+    b.classList.toggle("active", b.dataset.span === chartSpan);
+    b.setAttribute("aria-selected", b.dataset.span === chartSpan);
+  });
+  const t = state.dash?.technicals;
+  if (chartSpan === "120") {
+    if (!t) return;
+    $("chartTitle").textContent = "SPY daily – last 120 sessions";
+    const series = [
+      { key: "close", label: "SPY close", color: "#efefef", width: 2 },
+      { key: "sma20", label: "SMA 20", color: "#338ced", width: 1.5 },
+      { key: "sma50", label: "SMA 50", color: "#e76624", width: 1.5 },
+      { key: "sma200", label: "SMA 200", color: "#9887ef", width: 1.5 },
+    ];
+    legend(series);
+    lineChart($("priceChart"), t.history, series);
+    return;
+  }
+  const span = chartSpan;
+  let d = intraCache[span];
+  if (!d || refetch) {
+    if (!d) $("priceChart").innerHTML = "<div class='muted small' style='padding:40px 0'>Loading…</div>";
+    try { d = intraCache[span] = await api(`/api/spy/intraday?span=${span}`); }
+    catch (e) { $("priceChart").innerHTML = `<div class='muted small'>Could not load the intraday chart: ${esc(e.message)}</div>`; return; }
+  }
+  if (span !== chartSpan) return;  // the user switched while this loaded
+  const rows = d.rows;
+  $("chartTitle").textContent = span === "1d" ? `SPY intraday · ${d.title || ""} · 1-min` : `SPY last 5 sessions · ${d.title || ""} · 5-min`;
+  if (!rows.length) {
+    legend([]);
+    $("priceChart").innerHTML = "<div class='muted small' style='padding:40px 0'>No intraday data available right now. It comes from Yahoo Finance 1-minute bars; try a Quick update.</div>";
+    return;
+  }
+  const last = rows[rows.length - 1].close, up = d.prev_close == null || last >= d.prev_close;
+  const series = [
+    { key: "close", label: "SPY", color: up ? "#0aac23" : "#e5484d", width: 1.8 },
+    { key: "vwap", label: span === "1d" ? "VWAP" : "VWAP (daily)", color: "#338ced", width: 1.3 },
+  ];
+  const ext = span === "1d" && rows.some((r) => r.ext)
+    ? `<span><i style="background:rgba(255,255,255,.25);height:8px;width:10px"></i>Pre-market / after-hours</span>` : "";
+  const refName = span === "1d" ? "Prev close" : "Close before the week";
+  legend(series, `<span><i style="background:none;height:0;border-top:1px dashed #999"></i>${refName}</span>${ext}`);
+  let xTicks, separators = [];
+  if (span === "1d") {
+    xTicks = (rs) => rs.map((r, i) => ({ i, r })).filter(({ r }) => /:00 /.test(r.label) &&
+      ($("priceChart").clientWidth < 700
+        ? ["4:00 AM", "8:00 AM", "12:00 PM", "4:00 PM", "8:00 PM"]
+        : ["4:00 AM", "6:00 AM", "8:00 AM", "10:00 AM", "12:00 PM", "2:00 PM", "4:00 PM", "6:00 PM", "8:00 PM"]).includes(r.label))
+      .map(({ i, r }) => ({ i, text: r.label.replace(":00", "") }));
+  } else {
+    rows.forEach((r, i) => { if (i && r.day !== rows[i - 1].day) separators.push(i); });
+    // VWAP restarts each day: break its line at day boundaries instead of drawing a jump.
+    const breaks = new Set(separators.map((i) => i - 1));
+    d = { ...d, rows: rows.map((r, i) => (breaks.has(i) ? { ...r, vwap: null } : r)) };
+    xTicks = (rs) => [0, ...separators].map((i, k, a) => {
+      const end = (a[k + 1] ?? rs.length) - 1;
+      return { i: Math.round((i + end) / 2), text: rs[i].day };
+    });
+  }
+  lineChart($("priceChart"), d.rows, series, {
+    xTicks, separators, tipTitle: (r) => r.label + (r.ext ? " (extended hours)" : ""),
+    hlines: [{ value: d.prev_close, color: "#999", label: refName }],
+    shade: span === "1d" ? (r) => r.ext : null,
+  });
+}
+
+document.querySelectorAll("#chartSpan button").forEach((b) => b.addEventListener("click", () => {
+  chartSpan = b.dataset.span;
+  localStorage.setItem("spyChartSpan", chartSpan);
+  renderPriceChart(!intraCache[chartSpan]);
+}));
+
 function renderSpy(t) {
   $("spyLive").innerHTML = spyLiveHtml(t);
   $("dataSource").textContent = t.data_source === "demo" ? "(sample data – live download unavailable)" : "";
-  const series = [
-    { key: "close", label: "SPY close", color: "#efefef", width: 2 },
-    { key: "sma20", label: "SMA 20", color: "#338ced", width: 1.5 },
-    { key: "sma50", label: "SMA 50", color: "#e76624", width: 1.5 },
-    { key: "sma200", label: "SMA 200", color: "#9887ef", width: 1.5 },
-  ];
-  $("priceLegend").innerHTML = series.map((s) => `<span><i style="background:${s.color}"></i>${s.label}</span>`).join("");
-  lineChart($("priceChart"), t.history, series);
+  renderPriceChart(true);
 
   setScore($("techScore2"), t.score);
   $("trendText").textContent = `${t.label} · ${t.trend}`;
@@ -728,6 +828,6 @@ loadDashboard().then(() => {
 });
 setInterval(loadDashboard, 5 * 60 * 1000); // refresh SPY quotes every 5 minutes
 window.addEventListener("resize", () => {
-  if (state.dash) renderSpy(state.dash.technicals);
+  if (state.dash && document.querySelector(".tab.active").dataset.tab === "spy") renderPriceChart(false);
   if (state.hist) renderHistoryTab(state.hist);
 });

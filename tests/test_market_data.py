@@ -68,3 +68,29 @@ def test_official_daily_close_wins_once_the_session_is_over():
     df, q = apply_intraday(d, minutes(("2026-12-16 15:59", 598.0), ("2026-12-16 17:29", 599.0)), now)
     assert df.iloc[-1]["Close"] == 598.12
     assert q["session"] == "after-hours" and q["ref_close"] == 598.12
+
+
+def test_intraday_chart_day_and_week(monkeypatch):
+    import time
+    from backend import market_data as md
+
+    rows = []
+    for day, base in (("2026-12-14", 600.0), ("2026-12-15", 602.0), ("2026-12-16", 604.0)):
+        for t, add in (("08:00", 0.0), ("09:30", 1.0), ("09:31", 2.0), ("15:59", 3.0), ("17:00", 4.0)):
+            rows.append((f"{day} {t}", base + add))
+    bars = md.normalize_intraday(minutes(*rows))
+    d = daily()
+    monkeypatch.setattr(md, "get_daily", lambda symbol, force=False: (d, "cache"))
+    monkeypatch.setitem(md._CACHE, "SPY", (time.time(), d, None, bars))
+
+    day = md.intraday_chart("SPY", "1d")
+    assert [r["label"] for r in day["rows"]] == ["8:00 AM", "9:30 AM", "9:31 AM", "3:59 PM", "5:00 PM"]
+    assert [r["ext"] for r in day["rows"]] == [True, False, False, False, True]
+    assert day["rows"][0]["vwap"] is None and day["rows"][1]["vwap"] is not None
+    assert day["prev_close"] == 600.0 and day["title"] == "Wednesday, Dec 16"
+
+    week = md.intraday_chart("SPY", "5d")
+    assert {r["day"] for r in week["rows"]} == {"Mon 12/14", "Tue 12/15", "Wed 12/16"}
+    assert not any(r["ext"] for r in week["rows"])          # regular hours only
+    assert week["rows"][0]["label"] == "Mon 12/14 9:30 AM"
+    assert week["prev_close"] == 595.0                      # close before the first session shown

@@ -258,3 +258,14 @@ table.kv td:last-child { text-align: right; }
 .spy-live { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; margin: 2px 0 10px; }
 .spy-live .px { font-size: 24px; font-weight: 700; }
 .spy-live .ext { color: var(--text-secondary); }
+
+/* chart range switcher */
+.chart-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; flex-wrap: wrap; }
+.seg { display: inline-flex; background: var(--surface-2); border: 1px solid var(--border); border-radius: 8px; padding: 2px; }
+.seg button { background: none; border: 0; color: var(--text-secondary); font: inherit; font-size: 12px;
+  padding: 5px 12px; border-radius: 6px; cursor: pointer; white-space: nowrap; }
+.seg button:hover { color: var(--text-primary); }
+.seg button.active { background: var(--accent); color: #fff; font-weight: 600; }
+.chart .ext-shade { fill: rgba(255, 255, 255, .045); }
+.chart .day-sep { stroke: #3a3a3a; stroke-dasharray: 2 4; }
+.chart .hline-label { font-size: 10px; }
