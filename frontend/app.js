@@ -1233,6 +1233,8 @@ function openPrediction(p, anchor) {
       <td><strong class="${tone(c.score)}-text">${signed(c.score)}</strong></td></tr>`).join("")}</table>
     ${p.adjustments ? `<h4>What the model learned</h4>${p.adjustments.length
       ? `<ul>${p.adjustments.map((a) => `<li>${esc(a.text)}</li>`).join("")}</ul>` : `<p class="muted">No meaningful changes.</p>`}` : ""}
+    ${state.hist?.demo ? "" : `<div class="pred-delete"><button type="button" class="btn danger-btn" data-delete-pred="${esc(p.target_date)}">Delete this prediction</button>
+      <span class="muted small">${o ? "It has been graded, so the learning will be rebuilt without it." : "Not graded yet, so the learning isn't affected."}</span></div>`}
     <div class="bubble-ask"><button type="button" class="ask-btn" data-ask="${esc(`Explain the prediction for ${p.target_date}: why was it ${signed(p.overall)}${o ? `, and why was it ${o.direction_hit ? "right" : "wrong"}` : ""}?`)}">Ask AI about this day</button></div>`;
   showModal(anchor);
 }
@@ -1249,6 +1251,20 @@ document.addEventListener("click", (ev) => {
 });
 document.addEventListener("keydown", (ev) => {
   if (ev.key === "Enter" && ev.target.dataset?.pred) openPrediction(predRegistry.get(ev.target.dataset.pred), ev.target);
+});
+$("modalBody").addEventListener("click", async (ev) => {
+  const b = ev.target.closest("[data-delete-pred]");
+  if (!b) return;
+  const day = b.dataset.deletePred, p = predRegistry.get(day);
+  const when = new Date(day + "T12:00:00").toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric" });
+  if (!confirm(`Delete the prediction for ${when}?${p?.outcome ? " It was already graded, so the learned weights will be rebuilt as if that day never happened." : ""} This can't be undone.`)) return;
+  b.disabled = true;
+  try {
+    await api(`/api/history/${encodeURIComponent(day)}`, { method: "DELETE" });
+    closeModal();
+    loadHistory();
+    loadDashboard();
+  } catch (e) { b.disabled = false; showError(e.message); }
 });
 $("learnReset").onclick = async () => {
   if (!confirm("Reset all learned weights back to 1.00 and the default news/technicals blend? Your prediction history is kept.")) return;
@@ -1292,7 +1308,9 @@ function renderScan(s) {
     const took = s.started_at && s.finished_at ? Math.round((new Date(s.finished_at) - new Date(s.started_at)) / 1000) : null;
     const dur = took == null ? "" : took >= 60 ? ` in ${Math.floor(took / 60)} min ${took % 60} s` : ` in ${took} s`;
     $("scanFill").style.width = "100%";
-    $("scanMsg").textContent = `✓ Scan finished${at ? ` at ${at}` : ""}${dur} – ` + (s.history_kept_from
+    $("scanMsg").textContent = `✓ Scan finished${at ? ` at ${at}` : ""}${dur} – ` + (s.not_saved
+      ? `dashboard and scores are updated. Not saved to Score History: ${s.not_saved}.`
+      : s.history_kept_from
       ? `dashboard and scores are updated. Score History keeps today's first scan (${fmtTime(s.history_kept_from)})`
         + (s.filled?.length ? ` and added the ${s.filled.map((x) => FRAME_INFO[x].name).join(" and ")} score it was missing` : "")
       : "dashboard, scores and history are updated") + timingText(s.timing);
