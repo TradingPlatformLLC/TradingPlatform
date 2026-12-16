@@ -290,7 +290,7 @@ async def run_scan_job(trigger: str = "manual") -> None:
     if scan_state["running"]:
         return
     scan_state.update(running=True, status="running", step=0, total=0, message="Starting scan", error=None,
-                      trigger=trigger, history_kept_from=None, timing=None, filled=[],
+                      trigger=trigger, history_kept_from=None, timing=None, filled=[], not_saved=None,
                       started_at=datetime.now(ET).isoformat(), finished_at=None)
 
     def progress(step: int, total: int, message: str) -> None:
@@ -328,6 +328,8 @@ async def run_scan_job(trigger: str = "manual") -> None:
             scan_state["timing"] = brief.get("timing")
             scan_state["message"] = "Saving results and updating score history"
             rec = await asyncio.to_thread(save_scan_results, brief, tech)
+            if rec and rec.get("saved") is False:
+                scan_state["not_saved"] = rec.get("reason")  # evening, weekend or holiday: no prediction
             if rec and rec.get("kept"):
                 scan_state["history_kept_from"] = rec.get("scanned_at")
                 scan_state["filled"] = rec.get("filled") or []  # chart scores the first scan was missing
@@ -577,6 +579,17 @@ async def ask(body: dict):
             yield json.dumps(ev) + "\n"
 
     return StreamingResponse(events(), media_type="application/x-ndjson", headers={"Cache-Control": "no-store"})
+
+
+@app.delete("/api/history/{target_date}")
+async def delete_prediction(target_date: str):
+    """Delete one day's prediction; if it was already learned from, the learning is rebuilt without it."""
+    if settings.demo_mode:
+        raise HTTPException(400, "deleting predictions is disabled in demo mode")
+    try:
+        return await asyncio.to_thread(learning.delete_prediction, target_date)
+    except KeyError:
+        raise HTTPException(404, f"no prediction saved for {target_date}")
 
 
 @app.post("/api/learning/reset")

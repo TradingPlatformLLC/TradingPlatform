@@ -97,14 +97,68 @@ def test_first_scan_of_the_day_is_the_one_kept():
     assert later["kept"] and later["scanned_at"].startswith("2026-12-15T08:45")
 
 
-def test_evening_scan_is_replaced_by_the_first_scan_on_the_day():
-    record_at("2026-12-14T19:00:00", geopolitics=-60)   # after Monday's close -> predicts Tuesday
-    first = record_at("2026-12-15T08:30:00", geopolitics=-20)
-    record_at("2026-12-15T10:00:00", geopolitics=+40)
+def test_scans_after_the_close_or_on_closed_days_save_no_prediction():
+    evening = record_at("2026-12-15T19:00:00", geopolitics=-60)   # after Tuesday's close
+    assert evening["saved"] is False and "closed for today" in evening["reason"]
+    at_close = record_at("2026-12-15T16:00:00", geopolitics=-60)
+    assert at_close["saved"] is False
+    saturday = record_at("2026-12-19T09:00:00", geopolitics=-60)
+    assert saturday["saved"] is False and "closed today" in saturday["reason"]
+    christmas = record_at("2026-12-25T09:00:00", geopolitics=-60)
+    assert christmas["saved"] is False
+    assert storage.load("predictions", []) == []
+    # the next morning's first scan is the one saved
+    first = record_at("2026-12-16T08:30:00", geopolitics=-20)
+    record_at("2026-12-16T10:00:00", geopolitics=+40)
     preds = storage.load("predictions")
-    assert not first.get("kept")
+    assert not first.get("kept") and first["target_date"] == "2026-12-16"
     assert len(preds) == 1 and preds[0]["categories"][0]["score"] == -20
     assert learning.made_on_target_day(preds[0])
+
+
+def test_old_stand_in_predictions_for_the_next_day_are_removed():
+    stand_in = learning.make_prediction({"categories": cats(geopolitics=-60)},
+                                        {"score": 0.0, "price": 600.0, "indicators": {}}, learning.load_model(),
+                                        datetime(2026, 12, 16, 19, 0, tzinfo=ET))   # old rule: Wednesday evening
+    assert stand_in["target_date"] == "2026-12-17"
+    storage.save("predictions", [stand_in])
+    learning.update(spy_frame(600, 606), data_is_real=True, now=datetime(2026, 12, 17, 8, 0, tzinfo=ET))
+    assert storage.load("predictions") == []
+    # and a scan on the 17th itself saves the real one
+    assert record_at("2026-12-17T08:30:00", geopolitics=10)["target_date"] == "2026-12-17"
+    assert len(storage.load("predictions")) == 1
+
+
+def test_deleting_a_graded_day_rebuilds_the_learning_without_it():
+    record("2026-12-14", geopolitics=-60)
+    learning.update(spy_frame(600, 582, day="2026-12-14", prev_day="2026-12-11"), data_is_real=True,
+                    now=datetime(2026, 12, 14, 17, 0, tzinfo=ET))
+    model_one_day = learning.load_model()
+    record("2026-12-15", earnings=70)
+    learning.update(spy_frame(600, 597), data_is_real=True, now=datetime(2026, 12, 16, 9, 0, tzinfo=ET))
+    assert learning.load_model()["updates"] == 2
+    out = learning.delete_prediction("2026-12-15")
+    assert out == {"deleted": "2026-12-15", "relearned": True}
+    rebuilt = learning.load_model()
+    assert [p["target_date"] for p in storage.load("predictions")] == ["2026-12-14"]
+    assert rebuilt["updates"] == 1
+    assert rebuilt["multipliers"] == model_one_day["multipliers"]
+    assert rebuilt["multipliers"]["earnings"]["pos"] == 1.0          # what the deleted day taught is gone
+    # an ungraded day is just removed
+    record("2026-12-16", fed_rates=30)
+    assert learning.delete_prediction("2026-12-16") == {"deleted": "2026-12-16", "relearned": False}
+    with pytest.raises(KeyError):
+        learning.delete_prediction("2026-12-16")
+
+
+def test_a_reset_is_respected_when_the_learning_is_rebuilt():
+    record("2026-12-14", geopolitics=-60)
+    learning.update(spy_frame(600, 582, day="2026-12-14", prev_day="2026-12-11"), data_is_real=True,
+                    now=datetime(2026, 12, 14, 17, 0, tzinfo=ET))
+    learning.reset()
+    record("2026-12-15", geopolitics=-60)
+    learning.delete_prediction("2026-12-15")
+    assert learning.load_model()["updates"] == 0          # the day before the reset isn't brought back
 
 
 def test_learned_multipliers_change_the_score():

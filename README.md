@@ -85,8 +85,11 @@ A local model can't browse the web, so the app gathers the headlines itself (up 
 1. **Track:** the first full scan of each trading day is saved as that day's prediction, with every
    category score, the technical score and its breakdown, and the overall score. Later scans that day
    and quick updates refresh the screen but don't change the saved prediction, so the history grades
-   what you saw when you planned the day. A scan made after the close (or at the weekend) is saved
-   for the next trading day as a stand-in, and the first scan on that day replaces it.
+   what you saw when you planned the day. A prediction is only ever saved for **today**, by a scan
+   made today (New York time) on a trading day before the 4:00 PM close. A scan in the evening, at
+   the weekend or on a market holiday updates the screen but saves nothing; the scan bar says so.
+   To remove a day, open it in Score History and click **Delete this prediction**; if it was already
+   graded, the learned weights are rebuilt as if that day never happened.
 2. **Grade:** after 4:15 PM ET, the prediction is compared with SPY's actual move for the way you
    trade (gear → **What I trade**):
    - **0DTE** – from that day's open to its close (an overnight gap doesn't count);

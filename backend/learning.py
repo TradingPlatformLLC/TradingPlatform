@@ -200,20 +200,46 @@ def made_on_target_day(p: dict) -> bool:
 
 
 def saved_prediction(now: datetime | None = None) -> dict | None:
-    """The prediction Score History holds for the day a scan right now would predict."""
-    day = target_day(now or datetime.now(ET)).isoformat()
+    """The prediction Score History holds for today (None on days the market is closed)."""
+    day = (now or datetime.now(ET)).astimezone(ET).date().isoformat()
     return next((p for p in storage.load(PRED_KEY, []) if p["target_date"] == day), None)
+
+
+def prediction_blocked(now: datetime) -> str | None:
+    """Why a scan at `now` can't save a prediction, or None if it can. A prediction is only ever made
+    for TODAY, by a scan made today (New York time) on a trading day before the 4:00 PM close: a scan
+    in the evening or at the weekend never predicts the next trading day."""
+    now = now.astimezone(ET)
+    if not is_trading_day(now.date()):
+        return f"the market is closed today ({now:%A %b %d}), so there is no day to predict"
+    if (now.hour, now.minute) >= SESSION_CLOSE:
+        return ("the market has closed for today. Tomorrow's prediction is made by the first full scan "
+                "tomorrow")
+    if target_day(now) != now.date():  # can't happen given the checks above; kept as a last guard
+        return "the scan's date doesn't match the day it would predict"
+    return None
+
+
+def drop_stand_ins(preds: list[dict]) -> list[dict]:
+    """Remove ungraded predictions that weren't made on their own day (left over from when evening and
+    weekend scans saved a stand-in for the next trading day)."""
+    return [p for p in preds if p.get("outcome") or made_on_target_day(p)]
 
 
 def record_prediction(brief: dict, tech: dict, model: dict, now: datetime | None = None) -> dict:
     now = now or datetime.now(ET)
+    blocked = prediction_blocked(now)
+    if blocked:
+        return {"saved": False, "reason": blocked}
     rec = make_prediction(brief, tech, model, now)
-    preds = storage.load(PRED_KEY, [])
+    if rec["target_date"] != now.astimezone(ET).date().isoformat():
+        return {"saved": False, "reason": "the scan's date doesn't match the day it would predict"}
+    preds = drop_stand_ins(storage.load(PRED_KEY, []))
     existing = next((p for p in preds if p["target_date"] == rec["target_date"]), None)
-    # One prediction per trading day: the first full scan made ON that day. A scan from the evening or
-    # weekend before is a stand-in until then; later scans that day (and quick updates) only refresh
-    # the screen, so the history grades what you saw when you first planned the day.
-    if existing and (existing.get("outcome") or made_on_target_day(existing)):
+    # One prediction per trading day: the first full scan made ON that day, before the close. Later
+    # scans that day (and quick updates) only refresh the screen, so the history grades what you saw
+    # when you first planned the day.
+    if existing:
         filled = [] if existing.get("outcome") else _fill_missing_frames(existing, rec)
         if filled:
             storage.save(PRED_KEY, preds)
@@ -609,9 +635,10 @@ def update(spy: pd.DataFrame, data_is_real: bool, now: datetime | None = None) -
     if not data_is_real:
         return 0  # never grade against sample data
     now = now or datetime.now(ET)
-    preds = storage.load(PRED_KEY, [])
+    stored = storage.load(PRED_KEY, [])
+    preds = drop_stand_ins(stored)
     # Chart grades (including the 1-week ones that finish days after the day itself was graded).
-    charts_changed = False
+    charts_changed = len(preds) != len(stored)
     for p in preds:
         if p.get("outcome") or _day_complete(p["target_date"], now):
             charts_changed |= grade_charts(p, spy, now)
@@ -640,8 +667,39 @@ def update(spy: pd.DataFrame, data_is_real: bool, now: datetime | None = None) -
 
 def reset() -> dict:
     model = default_model()
+    model["reset_at"] = model["created_at"]  # a rebuild after a deletion only replays days after this
     storage.save(MODEL_KEY, model)
     return model
+
+
+def rebuild_model(preds: list[dict]) -> dict:
+    """The learned model as if only these graded predictions had happened: start fresh and replay
+    the learning, oldest first (days before a "Reset learning" stay forgotten)."""
+    old = load_model()
+    model = default_model()
+    if old.get("reset_at"):
+        model["reset_at"] = model["created_at"] = old["reset_at"]
+    since = (old.get("reset_at") or "")[:10]
+    for rec in sorted((p for p in preds if p.get("outcome") and p.get("learned")), key=lambda p: p["target_date"]):
+        if since and rec["target_date"] <= since:
+            continue
+        learn(rec, model)
+    return model
+
+
+def delete_prediction(target_date: str) -> dict:
+    """Remove one day's prediction. If it had already been graded and learned from, the learning is
+    rebuilt without it, so the weights are as if that day never happened."""
+    preds = storage.load(PRED_KEY, [])
+    gone = [p for p in preds if p["target_date"] == target_date]
+    if not gone:
+        raise KeyError(target_date)
+    keep = [p for p in preds if p["target_date"] != target_date]
+    storage.save(PRED_KEY, keep)
+    relearned = any(p.get("learned") and p.get("outcome") for p in gone)
+    if relearned:
+        storage.save(MODEL_KEY, rebuild_model(keep))
+    return {"deleted": target_date, "relearned": relearned}
 
 
 # ---------------------------------------------------------------- reporting

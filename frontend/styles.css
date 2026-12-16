@@ -408,3 +408,6 @@ table.kv td:last-child { text-align: right; }
 .verdict-chip.quiet { color: var(--text-secondary); }
 .time-tag { display: inline-block; font-size: 11px; padding: 0 6px; border-radius: 999px; border: 1px solid var(--border); color: var(--text-secondary); margin-left: 4px; }
 .input-grades td { padding: 4px 4px; }
+
+.pred-delete { display: flex; align-items: center; gap: 10px; margin-top: 14px; padding-top: 10px; border-top: 1px solid var(--border); }
+.danger-btn { color: var(--bear); border-color: var(--bear); }
