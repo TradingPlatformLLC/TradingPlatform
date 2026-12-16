@@ -129,6 +129,8 @@ function renderDashboard(d) {
   $("overallWeights").textContent = `News ${Math.round(o.weights.news * 100)}% · Technicals ${Math.round(o.weights.technicals * 100)}%`
     + (o.learning_updates ? ` · learned from ${o.learning_updates} day${o.learning_updates === 1 ? "" : "s"}` : "");
   $("gaugeMarker").style.left = `${(o.score + 100) / 2}%`;
+  $("overallAsk").dataset.ask = `Why is today's overall day score ${signed(o.score)} on the ${FRAME_INFO[view.span].name} time period? `
+    + `Walk me through the news score and the ${FRAME_INFO[view.span].name} technical score.`;
   $("alignment").className = `alignment ${o.alignment.status}`;
   $("alignment").textContent = o.alignment.text;
 
