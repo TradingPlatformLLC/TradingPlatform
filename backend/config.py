@@ -1,0 +1,39 @@
+"""Application settings, read from environment variables (and an optional .env file)."""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+from pathlib import Path
+
+try:
+    from dotenv import load_dotenv
+
+    load_dotenv(Path(__file__).resolve().parent.parent / ".env")
+except ImportError:  # python-dotenv is optional
+    pass
+
+ROOT_DIR = Path(__file__).resolve().parent.parent
+DATA_DIR = ROOT_DIR / "data"
+FRONTEND_DIR = ROOT_DIR / "frontend"
+
+
+def _float(name: str, default: float) -> float:
+    try:
+        return float(os.environ.get(name, default))
+    except ValueError:
+        return default
+
+
+@dataclass(frozen=True)
+class Settings:
+    model: str = os.environ.get("CLAUDE_MODEL", "claude-opus-5-5")
+    demo_mode: bool = os.environ.get("DEMO_MODE", "0").strip().lower() in {"1", "true", "yes"}
+    weight_news: float = _float("WEIGHT_NEWS", 0.55)
+    weight_technicals: float = _float("WEIGHT_TECHNICALS", 0.45)
+    auto_scan_time: str = os.environ.get("AUTO_SCAN_TIME", "").strip()
+    ticker: str = "SPY"  # this platform only trades SPY options
+
+
+settings = Settings()
+DATA_DIR.mkdir(parents=True, exist_ok=True)

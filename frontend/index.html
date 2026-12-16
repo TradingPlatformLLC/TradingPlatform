@@ -1,0 +1,159 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SPY Options Desk</title>
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="logo">SPY</span>
+      <div>
+        <h1>SPY Options Desk</h1>
+        <div class="sub" id="asOf">Loading…</div>
+      </div>
+    </div>
+    <nav class="tabs" role="tablist">
+      <button class="tab active" data-tab="dashboard" role="tab">Dashboard</button>
+      <button class="tab" data-tab="spy" role="tab">SPY Analysis</button>
+      <button class="tab" data-tab="calendar" role="tab">Calendar</button>
+    </nav>
+    <div class="actions">
+      <span class="badge" id="modeBadge" hidden>DEMO</span>
+      <button class="btn primary" id="scanBtn">Run morning scan</button>
+    </div>
+  </header>
+  <div class="scanbar" id="scanBar" hidden>
+    <div class="scanbar-fill" id="scanFill"></div>
+    <span id="scanMsg"></span>
+  </div>
+  <div class="error-banner" id="errorBanner" hidden></div>
+
+  <main>
+    <!-- ============ DASHBOARD ============ -->
+    <section id="tab-dashboard" class="tabpane active">
+      <div class="hero">
+        <div class="card verdict" id="verdictCard">
+          <div class="card-title">Overall day score</div>
+          <div class="verdict-row">
+            <div class="big-score" id="overallScore">–</div>
+            <div>
+              <div class="verdict-label" id="overallLabel">–</div>
+              <div class="muted small" id="overallWeights"></div>
+            </div>
+          </div>
+          <div class="gauge" aria-hidden="true">
+            <div class="gauge-track"></div>
+            <div class="gauge-mid"></div>
+            <div class="gauge-marker" id="gaugeMarker"></div>
+          </div>
+          <div class="gauge-scale"><span>-100 Bearish</span><span>0</span><span>Bullish +100</span></div>
+          <div class="alignment" id="alignment"></div>
+        </div>
+
+        <div class="hero-side">
+          <div class="card tile">
+            <div class="card-title">News composite</div>
+            <div class="tile-score" id="newsScore">–</div>
+            <div class="tile-label" id="newsLabel"></div>
+            <div class="muted small" id="briefAge"></div>
+          </div>
+          <div class="card tile">
+            <div class="card-title">SPY technicals</div>
+            <div class="tile-score" id="techScore">–</div>
+            <div class="tile-label" id="techLabel"></div>
+            <div class="muted small" id="spyQuote"></div>
+          </div>
+          <div class="card bias" id="biasCard">
+            <div class="card-title">SPY options posture</div>
+            <div class="bias-head"><span id="biasText">–</span><span class="pill" id="biasConf"></span></div>
+            <p id="biasIdea"></p>
+            <div id="expMove" class="small"></div>
+            <ul id="biasCautions" class="cautions"></ul>
+            <div class="muted tiny" id="biasDisclaimer"></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="grid-2">
+        <div class="card">
+          <div class="card-title">AI daily summary</div>
+          <div id="summary" class="summary"></div>
+          <div class="three-col">
+            <div><h4>Key takeaways</h4><ul id="takeaways"></ul></div>
+            <div><h4>Watch today</h4><ul id="watchToday"></ul></div>
+            <div><h4>Risks</h4><ul id="risks"></ul></div>
+          </div>
+        </div>
+        <div class="stack">
+          <div class="card">
+            <div class="card-title">Today's events</div>
+            <ul id="eventsToday" class="events"></ul>
+          </div>
+          <div class="card">
+            <div class="card-title">Upcoming high-impact (14 days)</div>
+            <ul id="upcoming" class="events"></ul>
+          </div>
+          <div class="card">
+            <div class="card-title">Score history</div>
+            <div id="historyChart" class="chart small-chart"></div>
+          </div>
+        </div>
+      </div>
+
+      <h2 class="section-title">Catalyst categories</h2>
+      <div class="cat-grid" id="categories"></div>
+    </section>
+
+    <!-- ============ SPY ============ -->
+    <section id="tab-spy" class="tabpane">
+      <div class="grid-2">
+        <div class="card">
+          <div class="card-title">SPY daily – last 120 sessions <span class="muted small" id="dataSource"></span></div>
+          <div class="legend" id="priceLegend"></div>
+          <div id="priceChart" class="chart"></div>
+        </div>
+        <div class="card">
+          <div class="card-title">Technical score breakdown</div>
+          <div class="tile-score" id="techScore2">–</div>
+          <div class="tile-label" id="trendText"></div>
+          <div id="components"></div>
+        </div>
+      </div>
+      <div class="grid-3">
+        <div class="card"><div class="card-title">Signals</div><ul id="signals" class="signals"></ul></div>
+        <div class="card"><div class="card-title">Key levels</div><table id="levels" class="kv"></table></div>
+        <div class="card"><div class="card-title">Indicators</div><table id="indicators" class="kv"></table></div>
+      </div>
+    </section>
+
+    <!-- ============ CALENDAR ============ -->
+    <section id="tab-calendar" class="tabpane">
+      <div class="cal-head">
+        <button class="btn" id="calPrev" aria-label="Previous month">‹</button>
+        <h2 id="calMonth"></h2>
+        <button class="btn" id="calNext" aria-label="Next month">›</button>
+        <div class="spacer"></div>
+        <span class="muted small" id="calUpdated"></span>
+        <button class="btn" id="calRefresh">Refresh with AI agent</button>
+      </div>
+      <div class="cal-legend">
+        <span><i class="dot high"></i>High impact</span>
+        <span><i class="dot medium"></i>Medium</span>
+        <span><i class="dot low"></i>Low</span>
+        <span><i class="dot holiday"></i>Market closed / early close</span>
+      </div>
+      <div class="cal-grid" id="calGrid"></div>
+      <div class="card">
+        <div class="card-title">Event list</div>
+        <table class="events-table" id="calList"></table>
+      </div>
+    </section>
+  </main>
+
+  <div class="tooltip" id="tooltip" hidden></div>
+  <script src="/static/app.js"></script>
+</body>
+</html>
