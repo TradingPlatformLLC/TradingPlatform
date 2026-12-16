@@ -422,6 +422,11 @@ def _outcome(rec: dict, close: float, start: float, end_date: str | None = None)
     after = _after_scan(rec, close, start)
     if after:
         out["after_scan"] = after
+    target = (after or out)["actual_score"]
+    explained = surprise_explained(rec, pred, target)
+    if explained:
+        out["surprise"] = {"score": rec["surprise"]["score"], "explained": explained,
+                           "learned_on": round(target - explained, 1)}
     return out
 
 
@@ -565,6 +570,55 @@ def _next_grade_time(now: datetime | None = None) -> datetime:
     return grade_time(d)
 
 
+# ---------------------------------------------------------------- surprise news
+# Big news that breaks after the scan (a war announced at noon) can move SPY in a way the morning
+# prediction had no way to see. The day still counts as a miss on the scoreboard, but the learning
+# takes out the part of the move that late news explains, so it doesn't punish the morning inputs for it.
+SURPRISE_MIN = 20       # late news scoring weaker than this explains nothing
+SURPRISE_GRACE = timedelta(days=1)  # if the late-news check never ran, grade anyway after this long
+
+
+def needs_surprise_check(rec: dict) -> bool:
+    """Late headlines are logged and haven't been scored yet."""
+    return bool(rec.get("later_news")) and "surprise" not in rec and not rec.get("outcome")
+
+
+def surprise_due(now: datetime | None = None) -> list[dict]:
+    """Predictions whose first day has closed and whose late headlines still need scoring."""
+    now = now or datetime.now(ET)
+    return [p for p in load_preds() if needs_surprise_check(p)
+            and now >= grade_time(date.fromisoformat(p["target_date"]))]
+
+
+@_one_at_a_time
+def save_surprise(target_date: str, surprise: dict) -> bool:
+    preds = load_preds()
+    rec = next((p for p in preds if p["target_date"] == target_date), None)
+    if not rec or rec.get("outcome"):
+        return False
+    rec["surprise"] = surprise
+    save_preds(preds)
+    return True
+
+
+def surprise_explained(rec: dict, pred: float, target: float) -> float:
+    """How much of the miss the late news explains, on the same -100..100 scale as the actual score.
+    It only ever shrinks the miss: it counts only when the late news points the way SPY moved past the
+    prediction, and never more than the miss itself, so a surprise can't make the lesson bigger."""
+    s = rec.get("surprise") or {}
+    score = s.get("score")
+    if s.get("status") != "scored" or score is None or abs(score) < SURPRISE_MIN:
+        return 0.0
+    err = target - pred
+    if err == 0 or (score > 0) != (err > 0):
+        return 0.0
+    return round(math.copysign(min(abs(score), abs(err)), err), 1)
+
+
+def is_surprise_day(rec: dict) -> bool:
+    return abs(((rec.get("outcome") or {}).get("surprise") or {}).get("explained", 0)) >= SURPRISE_MIN
+
+
 def _day_complete(target: str, now: datetime) -> bool:
     d = date.fromisoformat(target)
     today = now.astimezone(ET).date()
@@ -584,6 +638,8 @@ def learn(rec: dict, model: dict) -> list[dict]:
     scores = chart_scores(comps, raw_tech, model, frames)
     tech = mixed_tech(scores, model, style)
     target = (out.get("after_scan") or out)["actual_score"]  # what was still unknown at the scan
+    explained = surprise_explained(rec, pred, target)  # big news after the scan: not the morning's fault
+    target = round(target - explained, 1)
     err = target - pred
     e = err / 100.0
     breakdown = scoring.news_breakdown(rec["categories"], model["multipliers"])
@@ -697,12 +753,26 @@ def learn(rec: dict, model: dict) -> list[dict]:
                                    f"was judged on the {after['return_pct']:+.2f}% that came after the scan "
                                    f"(actual {target:+.0f}), not on the whole move."})
 
+    if explained:
+        sc = rec["surprise"]
+        changes.insert(0, {"key": "surprise", "side": "neg" if explained < 0 else "pos", "old": None, "new": None,
+                           "text": f"Surprise day: news after the scan scored {sc['score']:+.0f}"
+                                   + (f" ({sc['headline']})" if sc.get("headline") else "")
+                                   + f". It explains {explained:+.0f} of the move, so the model learned from "
+                                     f"{target:+.0f} instead of {target + explained:+.0f}; the morning inputs "
+                                     "aren't blamed for news they couldn't see."})
+
     model["updates"] = model.get("updates", 0) + 1
     model["log"] = (model.get("log", []) + [{
         "target_date": rec["target_date"], "predicted": pred, "actual": target,
         "return_pct": (after or out)["return_pct"], "changes": changes,
     }])[-200:]
     return changes
+
+
+def _waiting_for_surprise(rec: dict, now: datetime) -> bool:
+    """Hold the grade until the final grade has scored the late headlines (or a day has passed)."""
+    return needs_surprise_check(rec) and now < grade_time(date.fromisoformat(rec["target_date"])) + SURPRISE_GRACE
 
 
 @_one_at_a_time
@@ -718,7 +788,8 @@ def update(spy: pd.DataFrame, data_is_real: bool, now: datetime | None = None) -
     for p in preds:
         if p.get("outcome") or _day_complete(p["target_date"], now):
             charts_changed |= grade_charts(p, spy, now)
-    pending = [p for p in preds if not p["outcome"] and _day_complete(p["target_date"], now)]
+    pending = [p for p in preds if not p["outcome"] and _day_complete(p["target_date"], now)
+               and not _waiting_for_surprise(p, now)]
     if not pending:
         if charts_changed:
             save_preds(preds)
@@ -853,7 +924,7 @@ def input_stats(preds: list[dict]) -> list[dict]:
     rows: dict[str, dict] = {}
     for p in preds:
         judged = judged_move(p)
-        if not judged:
+        if not judged or is_surprise_day(p):  # one shock shouldn't make an input look misleading
             continue
         actual, ret = judged
         grades = component_grades(p)
@@ -924,6 +995,21 @@ def log_later_news(watch: dict | None, now: datetime | None = None) -> int:
     return added
 
 
+def surprise_stats(graded: list[dict]) -> dict:
+    """Surprise days (big news after the scan) apart from the rest, and how often SPY went the way
+    the late news pointed: how well the late-news scores read the market's reaction."""
+    days = [p for p in graded if is_surprise_day(p)]
+    reacted = [p for p in graded if (p.get("surprise") or {}).get("status") == "scored"
+               and abs(p["surprise"].get("score") or 0) >= SURPRISE_MIN and judged_move(p)]
+    went = sum(1 for p in reacted if (p["surprise"]["score"] > 0) == (judged_move(p)[1] > 0))
+    normal = [p for p in graded if not is_surprise_day(p)]
+    hits = lambda rows: round(sum(1 for p in rows if p["outcome"]["direction_hit"]) / len(rows) * 100, 1) if rows else None  # noqa: E731
+    return {"days": len(days), "hit_rate": hits(days), "normal_days": len(normal), "normal_hit_rate": hits(normal),
+            "late_news_days": len(reacted), "reaction_hits": went,
+            "reaction_rate": round(went / len(reacted) * 100, 1) if reacted else None,
+            "dates": [p["target_date"] for p in days]}
+
+
 def stats(preds: list[dict]) -> dict:
     graded = [p for p in preds if p.get("outcome")]
 
@@ -938,6 +1024,7 @@ def stats(preds: list[dict]) -> dict:
     out = {"all": summarize(graded), "last20": summarize(graded[-20:]),
            "pending": len(preds) - len(graded), "total": len(preds), "charts": chart_stats(preds),
            "inputs": input_stats(graded),
+           "surprise": surprise_stats(graded),
            "timing": {"pre_open": summarize([p for p in graded if scan_timing(p)["kind"] == "pre-open"]),
                       "after_open": summarize([p for p in graded if scan_timing(p)["kind"] == "after-open"])}}
     if len(graded) >= 10:  # is the model improving? compare first and second half

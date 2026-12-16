@@ -61,3 +61,27 @@ def test_scan_stops_early_when_ollama_missing(monkeypatch):
         assert "ollama pull" in str(exc)
     else:
         raise AssertionError("expected LLMUnavailable")
+
+
+def test_late_news_is_scored_with_one_call(monkeypatch):
+    import asyncio
+
+    from backend import llm, news_agent
+
+    calls = []
+
+    async def fake(system, prompt, cls):
+        calls.append(prompt)
+        return news_agent.LateNewsAssessment(headline="War announced", categories=[
+            news_agent.LateCategory(key="geopolitics", score=-85, confidence=0.9),
+            news_agent.LateCategory(key="made_up", score=50, confidence=0.9)])
+
+    monkeypatch.setattr(llm, "structured", fake)
+    rec = {"target_date": "2026-12-15", "scanned_at": "2026-12-15T08:45:00-05:00",
+           "categories": [{"key": "geopolitics", "score": 5, "headline": "quiet"}],
+           "later_news": [{"category": "geopolitics", "title": "US announces strikes", "source": "Reuters",
+                           "published": "2026-12-15T12:00:00-05:00"}]}
+    out = asyncio.run(news_agent.score_late_news(rec))
+    assert len(calls) == 1 and "US announces strikes" in calls[0] and "Morning score: +5" in calls[0]
+    assert out["status"] == "scored" and out["score"] == -85 and [c["key"] for c in out["categories"]] == ["geopolitics"]
+    assert asyncio.run(news_agent.score_late_news({**rec, "later_news": []}))["status"] == "none"

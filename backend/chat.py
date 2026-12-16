@@ -77,6 +77,14 @@ HOW_SCORES_WORK = f"""HOW THE APP'S NUMBERS ARE MADE (use this to explain; never
    from zero it made a call, right if SPY then moved that way; "predictive" = 10+ calls and 55%+ right,
    "misleading" = 45% or less. Headlines that came out after the scan are logged as news the
    prediction couldn't have known. Multipliers drift slowly back to x1 without new evidence.
+   SURPRISE NEWS: at the final grade (after the close) the app does one last headline check, then the
+   AI scores ONLY the headlines that came out after the scan, with the same rubric (e.g. a war announced
+   at noon: Geopolitics -85). The morning scores are never changed, and the day still counts as a hit or
+   miss on the scoreboard. But before learning, the part of the move the late news explains is taken
+   out (only in the direction SPY moved past the prediction, and never more than the miss), e.g. actual
+   -100 with late news -80 -> the model learns from -20. Days where late news explains 20+ points are
+   "surprise days": tagged, shown apart in the accuracy numbers, and left out of the per-input report so
+   one shock doesn't make an input look misleading.
 
 6. Quick updates (no AI) refresh SPY prices, the calendar and new headlines between full scans. New
    headlines since the last scan are NOT yet reflected in the category scores until the next full scan.
@@ -148,6 +156,16 @@ def _prediction_detail(p: dict, names: dict) -> list[str]:
         out.append("Input grades (vs the move after the scan): " + ", ".join(
             f"{k} {_signed(v['score'])} {'right' if v['hit'] else 'wrong'}" if v.get("side") else f"{k} no call"
             for k, v in g.items()))
+    sp = p.get("surprise") or {}
+    if sp.get("status") == "scored":
+        so = (oc or {}).get("surprise")
+        out.append(f"News after the scan, scored at the final grade: {_signed(sp['score'])}"
+                   + (f" ({sp['headline']})" if sp.get("headline") else "")
+                   + (f". SURPRISE DAY: it explains {_signed(so['explained'])} of the move, so the learning used "
+                      f"{_signed(so['learned_on'])}; the scoreboard still counts the day as it happened." if so
+                      else ". It didn't explain the miss, so the learning used the full move."))
+    elif sp.get("status") == "failed":
+        out.append("News after the scan: the AI couldn't score it, so the learning used the full move.")
     for n in (p.get("later_news") or [])[:10]:
         out.append(f"- Headline AFTER the scan ({'before the open' if n.get('phase') == 'before-open' else 'during the session'}, "
                    f"{n.get('published', '')[11:16]} ET, {n.get('category')}): {n.get('title')}")
@@ -341,7 +359,13 @@ def snapshot(dash: dict, history: dict | None, page: str, asked: str = "", chart
         out.append(f"\n## Learning ({m.get('updates', 0)} graded days)")
         if st:
             out.append("Accuracy stats (overall day score): "
-                       + json.dumps({k: v for k, v in st.items() if k not in ("charts", "inputs")}, default=str)[:700])
+                       + json.dumps({k: v for k, v in st.items() if k not in ("charts", "inputs", "surprise")}, default=str)[:700])
+            su = st.get("surprise") or {}
+            if su.get("days") or su.get("late_news_days"):
+                out.append(f"Surprise days (big news after the scan): {su['days']}, right call on "
+                           f"{su['hit_rate'] if su['hit_rate'] is not None else '-'}%; other days {su['normal_days']}, right on "
+                           f"{su['normal_hit_rate'] if su['normal_hit_rate'] is not None else '-'}%. When late news scored 20+ "
+                           f"from zero, SPY went its way {su['reaction_hits']}/{su['late_news_days']} times.")
             inputs = st.get("inputs") or []
             if inputs:
                 out.append("WHICH INPUTS PREDICT SPY (each input graded on its own against SPY's move AFTER the scan; "

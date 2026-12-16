@@ -971,7 +971,10 @@ function renderInputs(h) {
   const rows = h.stats.inputs || [];
   const t = h.stats.timing || {};
   const part = (x, label) => (x?.count ? `${label}: ${pct(x.hit_rate)} right (${x.direction_hits}/${x.count})` : null);
-  $("inputsTiming").textContent = [part(t.pre_open, "Predictions made before the open"), part(t.after_open, "made after the open")]
+  const su = h.stats.surprise || {};
+  $("inputsTiming").textContent = [part(t.pre_open, "Predictions made before the open"), part(t.after_open, "made after the open"),
+    su.days ? `${su.days} surprise day${su.days === 1 ? "" : "s"} (big news after the scan) left out of this table: ${pct(su.hit_rate)} right on those, ${pct(su.normal_hit_rate)} on the other ${su.normal_days}` : null,
+    su.late_news_days ? `when news after the scan scored 20+ from zero, SPY went its way ${su.reaction_hits} of ${su.late_news_days} times` : null]
     .filter(Boolean).join(" · ");
   if (!rows.length) {
     $("inputsTable").innerHTML = `<tr><td class="muted small">No graded days yet.</td></tr>`;
@@ -1094,8 +1097,9 @@ function renderHistoryTab(h) {
         <td>${signed(v.error)}</td>
         <td><span class="hit ${v.direction_hit ? "yes" : "no"} soft">${v.direction_hit ? "✓ on track" : "✗ off track"}</span></td></tr>`;
       }
-      const late = p.timing?.kind === "after-open"
-        ? ` <span class="time-tag" title="Scanned ${p.timing.minutes_after_open} min after the open – judged on the move after the scan">after open</span>` : "";
+      const late = (p.timing?.kind === "after-open"
+        ? ` <span class="time-tag" title="Scanned ${p.timing.minutes_after_open} min after the open – judged on the move after the scan">after open</span>` : "")
+        + (o?.surprise ? ` <span class="time-tag surprise-tag" title="Big news after the scan explains ${signed(o.surprise.explained)} of the move – the learning didn't blame the morning inputs for it">surprise day</span>` : "");
       return `<tr class="clickable" data-pred="${esc(p.target_date)}" tabindex="0" role="button">
         <td>${esc(shortDate(p.target_date))}${late}</td>
         <td><strong class="${tone(p.overall)}-text">${signed(p.overall)}</strong> <span class="muted small">${esc(p.label)}</span></td>
@@ -1202,7 +1206,14 @@ function laterNewsHtml(p, names) {  // headlines out after the scan: news this p
   if (!n.length) return "";
   const item = (x) => `<li><span class="muted small">${esc(fmtTime(x.published))} · ${esc(names[x.category] || x.category)}</span> ${esc(x.title)}</li>`;
   const pre = n.filter((x) => x.phase === "before-open"), ses = n.filter((x) => x.phase === "session");
-  return `<h4>News after the scan</h4><p class="muted small">Found by quick updates – the prediction couldn't have known these.</p>
+  const sp = p.surprise || {}, so = p.outcome?.surprise;
+  const scored = sp.status === "scored"
+    ? `<p>${so ? `<span class="time-tag surprise-tag">surprise day</span> ` : ""}Scored at the final grade: <strong class="${tone(sp.score)}-text">${signed(sp.score)}</strong>${sp.headline ? ` – ${esc(sp.headline)}` : ""}.
+       ${so ? `It explains ${signed(so.explained)} of the move, so the model learned from ${signed(so.learned_on)} instead of ${signed(so.learned_on + so.explained)}. The morning scores stay as they were, and the day still counts as ${p.outcome.direction_hit ? "a right" : "a wrong"} call.`
+        : p.outcome ? "It doesn't explain the miss, so the model learned from the full move." : ""}</p>`
+    : sp.status === "failed" ? `<p class="muted small">The AI couldn't score this news at the final grade, so the learning uses the full move.</p>`
+    : `<p class="muted small">Scored by the AI at the final grade, after the close.</p>`;
+  return `<h4>News after the scan</h4><p class="muted small">Found by quick updates and the final grade's last check – the prediction couldn't have known these.</p>${scored}
     ${pre.length ? `<div class="muted small">Before the open</div><ul>${pre.map(item).join("")}</ul>` : ""}
     ${ses.length ? `<div class="muted small">During the session</div><ul>${ses.map(item).join("")}</ul>` : ""}`;
 }

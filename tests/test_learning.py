@@ -521,3 +521,72 @@ def test_final_grade_follows_the_setting_and_half_days():
     assert learning.update(spy, data_is_real=True, now=datetime(2026, 12, 15, 17, 0, tzinfo=ET)) == 1
     # the next final grade: after today's has passed, the next trading day's
     assert learning._next_grade_time(datetime(2026, 12, 18, 18, 0, tzinfo=ET)) == datetime(2026, 12, 21, 17, 0, tzinfo=ET)
+
+
+# ---------------------------------------------------------------- surprise news
+
+def _war_at_noon(score=-85, close=582):
+    """Bullish earnings in the morning; a war is announced at noon and SPY falls (3% by default)."""
+    record("2026-12-15", earnings=60)
+    if score is not None:  # None: the plain case, with no late headlines logged
+        learning.log_later_news({"categories": {"geopolitics": {"items": [
+            {"title": "US announces strikes", "published": "2026-12-15T17:00:00+00:00"}]}}},
+            datetime(2026, 12, 15, 12, 30, tzinfo=ET))
+        assert [p["target_date"] for p in learning.surprise_due(datetime(2026, 12, 15, 16, 20, tzinfo=ET))] == ["2026-12-15"]
+        learning.save_surprise("2026-12-15", {"status": "scored", "score": score, "headline": "War announced"})
+    learning.update(spy_frame(600, close), data_is_real=True, now=datetime(2026, 12, 16, 9, 0, tzinfo=ET))
+    return storage.load("predictions")[0], learning.load_model()
+
+
+def test_surprise_news_is_taken_out_before_learning(tmp_path, monkeypatch):
+    plain, plain_model = _war_at_noon(score=None)  # no late-news score: learned from the whole move
+    monkeypatch.setattr(storage, "DATA_DIR", tmp_path / "b")
+    (tmp_path / "b").mkdir()
+    rec, model = _war_at_noon(-85)
+    o = rec["outcome"]
+    # The scoreboard is unchanged: still a big miss.
+    assert o["actual_score"] == plain["outcome"]["actual_score"] == -100 and not o["direction_hit"]
+    assert rec["overall"] == plain["overall"]
+    # The learning only blames the morning for the part the war doesn't explain.
+    assert o["surprise"]["explained"] == -85 and o["surprise"]["learned_on"] == -15
+    assert rec["adjustments"][0]["key"] == "surprise"
+    assert learning.is_surprise_day(rec) and learning.stats([rec])["surprise"]["days"] == 1
+
+
+def test_morning_inputs_are_not_blamed_for_the_war(tmp_path, monkeypatch):
+    _, plain_model = _war_at_noon(score=None, close=588)  # -2%: the war explains almost all of it
+    monkeypatch.setattr(storage, "DATA_DIR", tmp_path / "b")
+    (tmp_path / "b").mkdir()
+    rec, model = _war_at_noon(-85, close=588)
+    drop_plain = 1 - plain_model["multipliers"]["earnings"]["pos"]
+    drop = 1 - model["multipliers"]["earnings"]["pos"]
+    assert drop_plain > 0.05 and abs(drop) < drop_plain / 2
+
+
+def test_surprise_only_ever_shrinks_the_miss():
+    rec = {"surprise": {"status": "scored", "score": -85}}
+    assert learning.surprise_explained(rec, 20, -30) == -50        # never more than the miss
+    assert learning.surprise_explained(rec, 20, 60) == 0           # late news bearish, SPY beat the call: nothing
+    assert learning.surprise_explained({"surprise": {"status": "scored", "score": -10}}, 20, -60) == 0  # minor news
+    assert learning.surprise_explained({"surprise": {"status": "failed", "score": None}}, 20, -60) == 0
+
+
+def test_grading_waits_for_the_late_news_score_but_not_forever():
+    record("2026-12-15", earnings=60)
+    learning.log_later_news({"categories": {"geopolitics": {"items": [
+        {"title": "Midday shock", "published": "2026-12-15T17:00:00+00:00"}]}}},
+        datetime(2026, 12, 15, 12, 30, tzinfo=ET))
+    spy = spy_frame(600, 582)
+    assert learning.update(spy, data_is_real=True, now=datetime(2026, 12, 15, 16, 20, tzinfo=ET)) == 0
+    assert learning.update(spy, data_is_real=True, now=datetime(2026, 12, 16, 17, 0, tzinfo=ET)) == 1
+
+
+def test_a_day_without_late_news_grades_as_before():
+    record("2026-12-15", earnings=60)
+    assert learning.surprise_due(datetime(2026, 12, 15, 16, 20, tzinfo=ET)) == []
+    assert learning.update(spy_frame(600, 582), data_is_real=True, now=datetime(2026, 12, 15, 16, 20, tzinfo=ET)) == 1
+
+
+def test_surprise_days_are_left_out_of_the_input_report():
+    rec, _ = _war_at_noon(-85)
+    assert learning.input_stats([rec]) == []

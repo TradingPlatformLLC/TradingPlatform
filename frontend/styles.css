@@ -411,3 +411,5 @@ table.kv td:last-child { text-align: right; }
 
 .pred-delete { display: flex; align-items: center; gap: 10px; margin-top: 14px; padding-top: 10px; border-top: 1px solid var(--border); }
 .danger-btn { color: var(--bear); border-color: var(--bear); }
+
+.time-tag.surprise-tag { background: rgba(240, 160, 40, 0.18); color: #f0a028; border-color: rgba(240, 160, 40, 0.45); }

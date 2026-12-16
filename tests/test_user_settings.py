@@ -107,3 +107,25 @@ def test_final_grade_runs_once_a_trading_day_at_the_chosen_time():
     assert main.final_grade_due(wed.replace(minute=15), None)
     assert not main.final_grade_due(wed.replace(minute=20), wed.date())     # already ran today
     assert not main.final_grade_due(datetime(2026, 12, 19, 17, 0, tzinfo=ET), None)   # Saturday
+
+
+def test_final_grade_checks_and_scores_late_news_before_grading(monkeypatch):
+    import asyncio
+
+    from backend import learning, news_agent
+
+    order = []
+    monkeypatch.setattr(main, "latest_brief", lambda: {"generated_at": "2026-12-15T08:45:00-05:00"})
+    monkeypatch.setattr(main.news_watch, "check", lambda brief: order.append("check") or {"categories": {}})
+    monkeypatch.setattr(learning, "log_later_news", lambda watch: order.append("log") or 0)
+    monkeypatch.setattr(learning, "surprise_due", lambda: [{"target_date": "2026-12-15"}])
+
+    async def fake_score(rec):
+        order.append("score")
+        return {"status": "scored", "score": -80}
+
+    monkeypatch.setattr(news_agent, "score_late_news", fake_score)
+    monkeypatch.setattr(learning, "save_surprise", lambda d, s: order.append(("save", d, s["score"])))
+    monkeypatch.setattr(main, "grade_predictions", lambda fresh=False: order.append("grade") or 1)
+    assert asyncio.run(main.run_final_grade()) == 1
+    assert order == ["check", "log", "score", ("save", "2026-12-15", -80), "grade"]

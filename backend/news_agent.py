@@ -19,7 +19,7 @@ from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, Field
 
-from . import llm, news_sources
+from . import llm, news_sources, scoring
 from .categories import CATEGORIES, Category
 
 log = logging.getLogger(__name__)
@@ -177,3 +177,60 @@ async def run_scan(context, progress=None) -> dict:
         "categories": categories_out,
         "timing": timing,
     }
+
+
+# ---------------------------------------------------------------- surprise news (final grade)
+
+class LateCategory(BaseModel):
+    key: str = Field(description="the category key exactly as given")
+    score: int = Field(description="-100 to 100: impact on SPY of the NEW news only, beyond what the morning scan knew")
+    confidence: float = Field(description="0.0 to 1.0")
+
+
+class LateNewsAssessment(BaseModel):
+    categories: list[LateCategory] = Field(description="one entry per category listed")
+    headline: str = Field(description="one line: the most market-moving development after the scan, or 'nothing major'")
+
+
+SYSTEM_LATE = (
+    "You are a disciplined market strategist for a SPY options desk. This morning's prediction was made "
+    "from the news known then. You now read only the headlines that came out AFTER it and score how much "
+    "NEW market-moving information they add. Follow-ups, repeats and commentary on news the morning "
+    "already had score near 0; only genuinely new events (a war announced, an emergency Fed move, a "
+    "surprise data release) score high. Reply with JSON only.\n\n" + SCORING_RUBRIC
+)
+
+
+async def score_late_news(rec: dict) -> dict:
+    """One AI call at the final grade: score the headlines logged after the scan, per category, with the
+    same rubric as the full scan. Returns the stored `surprise` record (status scored / none / failed)."""
+    now = datetime.now(ET).isoformat()
+    later = rec.get("later_news") or []
+    by_cat: dict[str, list[dict]] = {}
+    for it in later:
+        by_cat.setdefault(it["category"], []).append(it)
+    if not by_cat:
+        return {"status": "none", "score": 0, "scored_at": now, "headlines": 0}
+    morning = {c["key"]: c for c in rec.get("categories") or []}
+    names = {c.key: c.name for c in CATEGORIES}
+    blocks = []
+    for key, items in by_cat.items():
+        m = morning.get(key) or {}
+        lines = "\n".join(f"  - [{datetime.fromisoformat(i['published']).astimezone(ET):%I:%M %p} ET] {i['title']}"
+                          + (f" ({i['source']})" if i.get("source") else "") for i in items[-15:])
+        blocks.append(f"Category key: {key} ({names.get(key, key)})\n"
+                      f"  Morning score: {m.get('score', 0):+.0f}. Morning headline: {m.get('headline', 'n/a')}\n"
+                      f"  Headlines after the scan:\n{lines}")
+    prompt = (f"Prediction made at {rec.get('scanned_at')} for {rec['target_date']}.\n\n" + "\n\n".join(blocks)
+              + "\n\nScore each category listed above (use the exact keys).")
+    try:
+        a = await llm.structured(SYSTEM_LATE, prompt, LateNewsAssessment)
+    except Exception as exc:
+        log.exception("scoring the late news failed")
+        return {"status": "failed", "score": None, "scored_at": now, "error": f"{type(exc).__name__}: {exc}",
+                "headlines": len(later)}
+    cats = [{"key": c.key, "score": max(-100, min(100, c.score)), "confidence": max(0.0, min(1.0, c.confidence))}
+            for c in a.categories if c.key in by_cat]
+    score = scoring.news_composite(cats) if cats else 0.0
+    return {"status": "scored", "score": round(score), "headline": a.headline, "categories": cats,
+            "scored_at": now, "headlines": len(later)}

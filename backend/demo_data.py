@@ -103,6 +103,7 @@ def demo_learning_history(days: int = 250, seed: int = 3):
     tech_weights = {"trend": 0.30, "momentum": 0.20, "short_term": 0.15, "support_resistance": 0.20, "volatility": 0.15}
     rng = np.random.default_rng(seed)
     trng = np.random.default_rng(seed + 1000)  # scan timing and later news (kept apart so the market is unchanged)
+    srng = np.random.default_rng(seed + 2000)  # surprise days (big news after the scan)
     model = learning.default_model()
     model["log"] = []
     preds, price = [], 480.0
@@ -130,7 +131,9 @@ def demo_learning_history(days: int = 250, seed: int = 3):
         true_news = learning.scoring.news_composite(
             [{**c, "score": int(np.clip(true_mult[c["key"]], -100, 100))} for c in cats])
         day_noise = rng.normal(0, 18)  # what neither the news nor the daily chart can see
-        true_score = 0.6 * true_news + 0.4 * true_tech + day_noise
+        # About 1 day in 25 big news breaks mid-session (a "surprise day") and moves SPY hard.
+        shock = float(srng.choice([-1, 1]) * srng.uniform(55, 90)) if srng.random() < 0.04 else 0.0
+        true_score = 0.6 * true_news + 0.4 * true_tech + day_noise + shock
         em = float(rng.uniform(0.7, 1.2))
         ret = true_score / learning.POINTS_PER_EXPECTED_MOVE * em
         prev, price = price, price * (1 + ret / 100)
@@ -174,6 +177,20 @@ def demo_learning_history(days: int = 250, seed: int = 3):
                                   "published": datetime.combine(day, datetime.min.time()).replace(
                                       hour=12, minute=20, tzinfo=ET).isoformat(),
                                   "phase": "session"}]
+        if shock:
+            news_line = ("Breaking: US announces military strikes; markets slide" if shock < 0
+                         else "Breaking: Fed announces surprise emergency rate cut")
+            rec["later_news"] = (rec.get("later_news") or []) + [{
+                "category": "geopolitics" if shock < 0 else "fed_rates", "title": news_line, "source": "Reuters", "url": "",
+                "published": datetime.combine(day, datetime.min.time()).replace(hour=12, minute=5, tzinfo=ET).isoformat(),
+                "phase": "session"}]
+            rec["surprise"] = {"status": "scored", "score": round(shock * 0.9), "headline": news_line,
+                               "categories": [], "headlines": len(rec["later_news"])}
+            target = (rec["outcome"].get("after_scan") or rec["outcome"])["actual_score"]
+            explained = learning.surprise_explained(rec, overall, target)
+            if explained:
+                rec["outcome"]["surprise"] = {"score": rec["surprise"]["score"], "explained": explained,
+                                              "learned_on": round(target - explained, 1)}
         rec["adjustments"] = learning.learn(rec, model)
         preds.append(rec)
 
