@@ -78,8 +78,9 @@ def test_startup_runs_full_scan_unless_one_just_ran(app_state, monkeypatch, age_
                                       "categories": []})
     ran = []
 
-    async def full():
+    async def full(trigger="manual"):
         ran.append("full")
+        assert trigger == "start-up"
 
     async def quick():
         ran.append("quick")
@@ -90,3 +91,39 @@ def test_startup_runs_full_scan_unless_one_just_ran(app_state, monkeypatch, age_
                         "scan_on_start": True, "demo_mode": False, "quick_update_minutes": 0}))
     asyncio.run(main.startup_tasks())
     assert ran == (["full"] if expect_full else ["quick"])
+    if not expect_full:
+        assert main.scan_state["status"] == "skipped" and "20 min ago" in main.scan_state["message"]
+
+
+def test_quick_update_runs_while_a_full_scan_is_going(app_state):
+    storage.save("brief_latest", {"generated_at": datetime.now(main.ET).isoformat(), "categories": []})
+    main.scan_state.update(running=True, status="running")
+    try:
+        asyncio.run(main.run_quick_update())
+    finally:
+        main.scan_state.update(running=False, status="idle")
+    assert ("spy", True) in app_state and "news" in app_state
+
+
+def test_slow_step_times_out_instead_of_hanging(app_state, monkeypatch):
+    import time as _t
+
+    storage.save("brief_latest", {"generated_at": datetime.now(main.ET).isoformat(), "categories": []})
+    monkeypatch.setattr(main, "QUICK_STEP_TIMEOUT", 0.2)
+    monkeypatch.setattr(news_watch, "check", lambda brief: _t.sleep(1) or {"since": brief["generated_at"]})
+    asyncio.run(main.run_quick_update())
+    assert main.quick_state["running"] is False
+    assert "timed out" in (main.quick_state["error"] or "")
+    assert storage.load("news_watch") is None
+
+
+def test_status_endpoint_reports_both_jobs():
+    from fastapi.testclient import TestClient
+
+    main.quick_state.update(running=True, step="Checking headlines")
+    try:
+        body = TestClient(main.app).get("/api/status").json()
+    finally:
+        main.quick_state.update(running=False, step="")
+    assert body["quick"]["running"] is True and body["quick"]["step"] == "Checking headlines"
+    assert "running" in body["scan"]
