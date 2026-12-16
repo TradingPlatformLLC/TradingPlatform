@@ -1,0 +1,56 @@
+"""Gear-menu settings: saved, validated, and the scheduled scan time follows the chosen time zone."""
+
+from datetime import datetime
+
+import pytest
+from fastapi.testclient import TestClient
+
+from backend import main, storage, user_settings
+from backend.user_settings import ET
+
+
+@pytest.fixture(autouse=True)
+def tmp_store(tmp_path, monkeypatch):
+    monkeypatch.setattr(storage, "DATA_DIR", tmp_path)
+
+
+def test_defaults_are_central_and_saved_values_stick():
+    assert user_settings.get()["timezone"] == "America/Chicago"
+    user_settings.update({"timezone": "America/Los_Angeles", "clock": "24h", "quick_update_minutes": 30})
+    v = user_settings.get()
+    assert (v["timezone"], v["clock"], v["quick_update_minutes"]) == ("America/Los_Angeles", "24h", 30)
+
+
+def test_scan_time_is_typed_in_local_time_and_kept_in_market_time():
+    user_settings.update({"timezone": "America/Chicago"})
+    out = user_settings.update({"auto_scan_time_local": "07:45"})
+    assert user_settings.get()["auto_scan_time_et"] == "08:45"   # 7:45 Central = 8:45 Eastern
+    assert out["auto_scan_time_local"] == "07:45"
+    # switching the display zone shows the same moment in the new zone
+    out = user_settings.update({"timezone": "America/Los_Angeles"})
+    assert out["auto_scan_time_local"] == "05:45"
+
+
+@pytest.mark.parametrize("bad", [{"timezone": "Mars/Base"}, {"clock": "13h"}, {"quick_update_minutes": 7},
+                                 {"auto_scan_time_local": "25:00"}, {"auto_scan_time_local": "8am"}])
+def test_bad_values_are_refused(bad):
+    with pytest.raises(ValueError):
+        user_settings.update(bad)
+
+
+def test_settings_api_round_trip():
+    c = TestClient(main.app)
+    assert c.put("/api/settings", json={"timezone": "America/Denver"}).status_code == 200
+    body = c.get("/api/settings").json()
+    assert body["timezone"] == "America/Denver" and "America/Chicago" in body["timezones"]
+    assert c.put("/api/settings", json={"clock": "nope"}).status_code == 400
+
+
+def test_auto_scan_follows_settings():
+    cfg = {**user_settings.get(), "auto_scan_enabled": True, "auto_scan_time_et": "08:45"}
+    wed_847 = datetime(2026, 12, 16, 8, 47, tzinfo=ET)
+    assert main.auto_scan_due(wed_847, cfg, None)
+    assert not main.auto_scan_due(datetime(2026, 12, 16, 8, 40, tzinfo=ET), cfg, None)
+    assert not main.auto_scan_due(wed_847, cfg, wed_847.date())                      # already ran today
+    assert not main.auto_scan_due(wed_847, {**cfg, "auto_scan_enabled": False}, None)
+    assert not main.auto_scan_due(datetime(2026, 12, 19, 9, 0, tzinfo=ET), cfg, None)  # Saturday

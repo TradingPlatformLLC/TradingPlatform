@@ -124,6 +124,15 @@ window open while you use the app; close it to stop the app.
   with thinking off, so a model that keeps reasoning can't stall the scan. When a scan ends, the bar
   under the header turns green ("Scan finished") or red ("Scan failed").
 - **Try it without Ollama:** set `DEMO_MODE=1` in `.env` to explore the UI with sample data.
+- **Settings (gear icon, top right):**
+  - **Time zone and clock:** pick your time zone (Central by default) and a 12- or 24-hour clock.
+    Every time in the app follows it: events, charts, scan times, even "8:30 AM ET" written in
+    the AI briefing.
+  - **Scans:** turn the start-up scan and the scheduled scan on or off, set the scheduled scan time
+    in your own time zone, and choose how often quick updates run.
+  - **AI:** turn AI thinking mode on or off.
+  - Changes save instantly to `data/user_settings.json` and are kept every time you open the app.
+    The values in `.env` are only the starting defaults.
 - **Full scan vs. quick update:**
   - The **full scan** has the AI read and score every news category and write a new briefing, which
     takes a few minutes. It runs when the program starts (`SCAN_ON_START=1`; skipped if one ran in

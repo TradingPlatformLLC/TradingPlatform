@@ -43,9 +43,12 @@ _think_supported = True  # flipped off if the model rejects the think setting
 
 
 def _think_value():
+    """Thinking on/off from the gear menu (default: OLLAMA_THINK). OLLAMA_THINK=auto leaves it to the model."""
     if not _think_supported or settings.ollama_think not in {"on", "off", "true", "false"}:
         return None
-    return settings.ollama_think in {"on", "true"}
+    from . import user_settings
+
+    return bool(user_settings.get()["ai_thinking"])
 
 
 async def _chat(messages: list[dict], schema: dict, allow_think: bool = True):
