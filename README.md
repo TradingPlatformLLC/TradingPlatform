@@ -61,6 +61,13 @@ Market sentiment & positioning. Add or reweight categories in `backend/categorie
 
 Requires Python 3.11+ and [Ollama](https://ollama.com).
 
+**Windows, the easy way:** double-click **`start.bat`**. The first time, it sets up Python
+packages, creates `.env` and downloads the AI model, which takes several minutes. After that it
+starts Ollama if needed, starts the app and opens http://localhost:8000 in your browser. Keep its
+window open while you use the app; close it to stop the app.
+
+**Manual setup (any system):**
+
 1. Install Ollama and download a model (about 5 GB):
    ```bash
    ollama pull qwen3.5:9b
