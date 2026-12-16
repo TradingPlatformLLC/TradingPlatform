@@ -27,6 +27,7 @@ MAX_MESSAGE_CHARS = 4000
 CHAT_CTX = 16384        # the snapshot is ~3-5k tokens; leave room for thinking and the answer
 CHAT_MIN_TOKENS = 2048  # thinking + answer get whatever the context has left, never less than this
 MAX_CONTINUES = 3       # an answer that still runs out of room is continued this many times
+THINK_BUDGET = 3000     # tokens of thinking allowed before the answer; past this it answers with thinking off
 
 HOW_SCORES_WORK = f"""HOW THE APP'S NUMBERS ARE MADE (use this to explain; never contradict it)
 
@@ -77,6 +78,14 @@ HOW_SCORES_WORK = f"""HOW THE APP'S NUMBERS ARE MADE (use this to explain; never
    from zero it made a call, right if SPY then moved that way; "predictive" = 10+ calls and 55%+ right,
    "misleading" = 45% or less. Headlines that came out after the scan are logged as news the
    prediction couldn't have known. Multipliers drift slowly back to x1 without new evidence.
+   SURPRISE NEWS: at the final grade (after the close) the app does one last headline check, then the
+   AI scores ONLY the headlines that came out after the scan, with the same rubric (e.g. a war announced
+   at noon: Geopolitics -85). The morning scores are never changed, and the day still counts as a hit or
+   miss on the scoreboard. But before learning, the part of the move the late news explains is taken
+   out (only in the direction SPY moved past the prediction, and never more than the miss), e.g. actual
+   -100 with late news -80 -> the model learns from -20. Days where late news explains 20+ points are
+   "surprise days": tagged, shown apart in the accuracy numbers, and left out of the per-input report so
+   one shock doesn't make an input look misleading.
 
 6. Quick updates (no AI) refresh SPY prices, the calendar and new headlines between full scans. New
    headlines since the last scan are NOT yet reflected in the category scores until the next full scan.
@@ -148,6 +157,16 @@ def _prediction_detail(p: dict, names: dict) -> list[str]:
         out.append("Input grades (vs the move after the scan): " + ", ".join(
             f"{k} {_signed(v['score'])} {'right' if v['hit'] else 'wrong'}" if v.get("side") else f"{k} no call"
             for k, v in g.items()))
+    sp = p.get("surprise") or {}
+    if sp.get("status") == "scored":
+        so = (oc or {}).get("surprise")
+        out.append(f"News after the scan, scored at the final grade: {_signed(sp['score'])}"
+                   + (f" ({sp['headline']})" if sp.get("headline") else "")
+                   + (f". SURPRISE DAY: it explains {_signed(so['explained'])} of the move, so the learning used "
+                      f"{_signed(so['learned_on'])}; the scoreboard still counts the day as it happened." if so
+                      else ". It didn't explain the miss, so the learning used the full move."))
+    elif sp.get("status") == "failed":
+        out.append("News after the scan: the AI couldn't score it, so the learning used the full move.")
     for n in (p.get("later_news") or [])[:10]:
         out.append(f"- Headline AFTER the scan ({'before the open' if n.get('phase') == 'before-open' else 'during the session'}, "
                    f"{n.get('published', '')[11:16]} ET, {n.get('category')}): {n.get('title')}")
@@ -341,7 +360,13 @@ def snapshot(dash: dict, history: dict | None, page: str, asked: str = "", chart
         out.append(f"\n## Learning ({m.get('updates', 0)} graded days)")
         if st:
             out.append("Accuracy stats (overall day score): "
-                       + json.dumps({k: v for k, v in st.items() if k not in ("charts", "inputs")}, default=str)[:700])
+                       + json.dumps({k: v for k, v in st.items() if k not in ("charts", "inputs", "surprise")}, default=str)[:700])
+            su = st.get("surprise") or {}
+            if su.get("days") or su.get("late_news_days"):
+                out.append(f"Surprise days (big news after the scan): {su['days']}, right call on "
+                           f"{su['hit_rate'] if su['hit_rate'] is not None else '-'}%; other days {su['normal_days']}, right on "
+                           f"{su['normal_hit_rate'] if su['normal_hit_rate'] is not None else '-'}%. When late news scored 20+ "
+                           f"from zero, SPY went its way {su['reaction_hits']}/{su['late_news_days']} times.")
             inputs = st.get("inputs") or []
             if inputs:
                 out.append("WHICH INPUTS PREDICT SPY (each input graded on its own against SPY's move AFTER the scan; "
@@ -404,8 +429,10 @@ def _answer_room(messages: list[dict]) -> int:
     return max(CHAT_MIN_TOKENS, int(max(settings.ollama_num_ctx, CHAT_CTX) - prompt - 512))
 
 
-async def _stream_once(kwargs: dict, result: dict) -> AsyncIterator[dict]:
-    """One streamed model call. Fills result: text written, and whether it ran out of room."""
+async def _stream_once(kwargs: dict, result: dict, think_budget: int | None = None) -> AsyncIterator[dict]:
+    """One streamed model call. Fills result: text written, and whether it ran out of room. With
+    `think_budget` (tokens), a model still thinking past it with no answer yet is stopped
+    ("overthought"), so the caller can ask again with thinking off instead of waiting it out."""
     from . import llm
 
     try:
@@ -422,9 +449,20 @@ async def _stream_once(kwargs: dict, result: dict) -> AsyncIterator[dict]:
         except StopAsyncIteration:
             break
         msg = part.message
-        if getattr(msg, "thinking", None) and not result.get("thought"):
+        thought = getattr(msg, "thinking", None) or ""
+        if thought and not result.get("thought"):
             result["thought"] = True
             yield {"type": "thinking"}
+        result["thinking_chars"] = result.get("thinking_chars", 0) + len(thought)
+        if think_budget and not result.get("text") and result["thinking_chars"] / 3.5 > think_budget:
+            result["overthought"] = True
+            close = getattr(it, "aclose", None) or getattr(stream, "aclose", None)
+            if close:
+                try:
+                    await close()
+                except Exception:
+                    pass
+            break
         if msg.content:
             result["text"] = result.get("text", "") + msg.content
             yield {"type": "text", "text": msg.content}
@@ -438,8 +476,9 @@ async def stream_answer(messages: list[dict]) -> AsyncIterator[dict]:
 
     Answers are never left cut off: the model gets all the room the context has left, and if it
     still runs out, it is asked to carry on from where it stopped (thinking off, so the room goes to
-    the answer) and the parts are joined. If it spent all its room thinking, it answers again with
-    thinking off."""
+    the answer) and the parts are joined. If it thinks past THINK_BUDGET (or spends all its room
+    thinking) before writing anything, it is stopped and answers again with thinking off; if that
+    still comes back empty it is asked once more to answer directly."""
     from . import llm
 
     think = llm._think_value()
@@ -451,18 +490,27 @@ async def stream_answer(messages: list[dict]) -> AsyncIterator[dict]:
         if think is not None:
             kwargs["think"] = think
         result: dict = {}
-        async for ev in _stream_once(kwargs, result):
+        budget = min(THINK_BUDGET, _answer_room(messages) // 2) if think is not False else None
+        async for ev in _stream_once(kwargs, result, budget):
             yield ev
         answer = result.get("text", "")
-        if result.get("cut_off") and not answer.strip():
-            # All its room went on thinking: answer directly.
+        direct = messages[:-1] + [{**messages[-1], "content": messages[-1]["content"]
+                                   + "\n\n(Answer directly now: no long deliberation, just the explanation.)"}]
+        for attempt in (messages, direct):  # no answer yet: ask again, thinking off
+            if answer.strip():
+                break
             result = {}
-            retry = {**base, "messages": messages, "options": opts(messages)}
+            retry = {**base, "messages": attempt, "options": opts(attempt)}
             if think is not None:
                 retry["think"] = False
-            async for ev in _stream_once(retry, result):
+            async for ev in _stream_once(retry, result, THINK_BUDGET):
                 yield ev
             answer = result.get("text", "")
+        if not answer.strip():
+            yield {"type": "error", "message": "The model sent back an empty answer three times. Check that Ollama is "
+                                               f"running and that '{settings.ollama_model}' works (ollama run "
+                                               f"{settings.ollama_model}), then ask again."}
+            return
         for _ in range(MAX_CONTINUES):
             if not result.get("cut_off") or not answer.strip():
                 break

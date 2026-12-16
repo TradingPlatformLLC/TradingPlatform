@@ -442,7 +442,7 @@ def auto_scan_due(now: datetime, cfg: dict, last_run) -> bool:
 
 # The day's final grade, run on its own at the time chosen in Settings ("Final grade"): fresh prices,
 # then grading and learning. If the program wasn't running then, it happens as soon as it starts.
-grade_state: dict = {"last_run": None, "graded": 0, "error": None}
+grade_state: dict = {"last_run": None, "graded": 0, "error": None, "step": None}
 
 
 def final_grade_due(now: datetime, last_day) -> bool:
@@ -450,8 +450,32 @@ def final_grade_due(now: datetime, last_day) -> bool:
     return is_trading_day(today) and last_day != today and now >= learning.grade_time(today)
 
 
+async def check_surprise_news(final_check: bool = True) -> int:
+    """Before the final grade: one last headline check, then one AI call per day with headlines logged
+    after its scan, scoring how much new market-moving news they held (see learning.surprise_explained)."""
+    from .news_agent import score_late_news
+
+    brief = latest_brief()
+    if final_check and brief:
+        try:
+            watch = await asyncio.wait_for(asyncio.to_thread(news_watch.check, brief), QUICK_STEP_TIMEOUT)
+            await asyncio.to_thread(learning.log_later_news, watch)
+        except Exception:
+            log.exception("final headline check failed")
+    n = 0
+    for rec in await asyncio.to_thread(learning.surprise_due):
+        grade_state["step"] = f"Scoring news after the scan for {rec['target_date']}"
+        surprise = await score_late_news(rec)
+        await asyncio.to_thread(learning.save_surprise, rec["target_date"], surprise)
+        log.info("late news for %s: %s %s", rec["target_date"], surprise["status"], surprise.get("score"))
+        n += 1
+    grade_state["step"] = None
+    return n
+
+
 async def run_final_grade() -> int:
     try:
+        await check_surprise_news()
         n = await asyncio.to_thread(grade_predictions, True)
         grade_state.update(last_run=datetime.now(ET).isoformat(), graded=n, error=None)
         log.info("final grade at the close: %d prediction(s) graded", n)
@@ -464,6 +488,12 @@ async def run_final_grade() -> int:
 
 async def final_grade_loop() -> None:
     last_day = None
+    try:  # a day that closed while the program was off: score its late news before anything grades it
+        if await asyncio.to_thread(learning.surprise_due):
+            await check_surprise_news(final_check=False)
+            await asyncio.to_thread(grade_predictions)
+    except Exception:
+        log.exception("late-news check at start-up failed")
     while True:
         now = datetime.now(ET)
         if final_grade_due(now, last_day):

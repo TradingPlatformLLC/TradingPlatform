@@ -234,3 +234,46 @@ def test_ai_sees_timing_input_grades_and_later_news():
     text = "\n".join(chat._prediction_detail(p, {}))
     assert "90 min AFTER the open" in text and "move after the scan: -1.02%" in text
     assert "cat:geopolitics -60 right" in text and "Midday shock" in text and "during the session" in text
+
+
+def test_endless_thinking_is_stopped_early_and_answered_without_thinking(monkeypatch):
+    calls, served = [], []
+
+    class Endless(Stream):
+        async def __anext__(self):
+            served.append(1)
+            if len(served) > 5000:
+                raise AssertionError("waited out the whole thinking budget of the context")
+            return part(thinking="x" * 100)
+
+    async def fake(**kw):
+        calls.append(kw)
+        if kw.get("think"):
+            return Endless([])
+        return Stream([part("Here is the walk-through.", done=True, reason="stop")])
+    monkeypatch.setattr(llm, "_think_value", lambda: True)
+    evs = collect(monkeypatch, fake)
+    assert [e["text"] for e in evs if e["type"] == "text"] == ["Here is the walk-through."]
+    assert len(served) * 100 / 3.5 <= chat.THINK_BUDGET + 100 and calls[-1]["think"] is False
+
+
+def test_an_empty_answer_is_asked_once_more_directly(monkeypatch):
+    calls = []
+
+    async def fake(**kw):
+        calls.append(kw)
+        if len(calls) < 3:
+            return Stream([part(done=True, reason="stop")])  # nothing at all
+        return Stream([part("Finally.", done=True, reason="stop")])
+    monkeypatch.setattr(llm, "_think_value", lambda: True)
+    evs = collect(monkeypatch, fake)
+    assert evs[-2:] == [{"type": "text", "text": "Finally."}, {"type": "done"}]
+    assert "Answer directly" in calls[2]["messages"][-1]["content"]
+
+
+def test_a_model_that_never_answers_gets_a_clear_message_not_the_old_one(monkeypatch):
+    async def fake(**kw):
+        return Stream([part(thinking="...", done=True, reason="length")])
+    monkeypatch.setattr(llm, "_think_value", lambda: True)
+    evs = collect(monkeypatch, fake)
+    assert evs[-1]["type"] == "error" and "spent all its room" not in evs[-1]["message"]

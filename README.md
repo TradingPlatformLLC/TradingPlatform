@@ -60,7 +60,9 @@ chart part, the indicator values and levels, the learned weights and recent grad
 it explains the real numbers rather than guessing. Answers appear as they're written; **Stop** cuts
 one short, **New chat** starts over, and the conversation is kept if you refresh the page. If a full
 scan is running, answers wait until Ollama is free. Turning AI thinking off in Settings makes
-answers come back faster.
+answers come back faster. Answers always finish: one that runs out of room is continued where it
+stopped, and if the model keeps thinking (about 3,000 tokens) without starting the answer, it is
+stopped and asked again with thinking off, so you get an answer instead of a long silent wait.
 
 **Calendar** — month view and list of market-moving dates: CPI/PPI/PCE, jobs, FOMC, mega-cap
 earnings, OPEX and quad witching, market holidays and early closes.
@@ -131,6 +133,20 @@ scan) was a reaction, not a prediction, so the learning judges each prediction o
 the scan**. The pop-up shows both. The scan also keeps when each headline was published, and quick
 updates log headlines that came out after the scan ("News after the scan": before the open or during
 the session), news the prediction couldn't have known. Keep quick updates on during the day for this.
+
+**Surprise news (a war announced at noon):** the morning prediction is never changed: it is the
+record of what was knowable at the scan, and the day still counts as a right or wrong call. But at
+the final grade the app does one last headline check, then one AI call scores only the headlines
+that came out after the scan, with the same rubric as the full scan (e.g. Geopolitics −85). Before
+learning, the part of the move that late news explains is taken out: if SPY fell to −100 and the
+late news scored −80, the model learns from −20, so the morning inputs aren't punished for news they
+couldn't see. It only ever shrinks the miss (it counts only when the late news points the way SPY
+moved past the prediction, never more than the miss, and not at all under 20 points). Days where it
+explains 20+ points are tagged **surprise day**, shown apart above the inputs table, and left out of
+the per-input report so one shock doesn't make an input look misleading. The same line shows how
+often SPY went the way the late news pointed. If the AI can't score the late news, the day is graded
+on the full move as before; a day with late headlines waits for this check (up to a day) before it
+is graded.
 
 **Which inputs actually predict SPY:** every news category, the news score, the technical score, each
 chart (1 Day, 1 Week, 120 Sessions) and each chart part is graded on its own. An input that scored at
