@@ -15,7 +15,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import calendar_service, scoring, storage
+from . import calendar_service, learning, scoring, storage
 from .config import FRONTEND_DIR, settings
 from .demo_data import sample_brief
 from .market_calendar import is_trading_day
@@ -66,7 +66,31 @@ def latest_brief() -> dict | None:
     return storage.load("brief_latest")
 
 
+def grade_predictions() -> int:
+    """Grade finished predictions against real SPY closes and learn from them."""
+    if settings.demo_mode:
+        return 0
+    spy, src = get_daily(settings.ticker)
+    try:
+        n = learning.update(spy, data_is_real=src != "demo")
+    except Exception:
+        log.exception("grading predictions failed")
+        return 0
+    if n:
+        log.info("graded %d prediction(s) and updated the model", n)
+    return n
+
+
+def current_model() -> dict:
+    if settings.demo_mode:
+        from .demo_data import demo_learning_history
+
+        return demo_learning_history()[1]
+    return learning.load_model()
+
+
 def build_dashboard() -> dict:
+    grade_predictions()
     tech = spy_technicals()
     brief = latest_brief()
     today = today_et()
@@ -75,8 +99,10 @@ def build_dashboard() -> dict:
                 and e["importance"] == "high"][:8]
     high_impact_today = any(e["importance"] == "high" for e in events_today)
 
-    news = scoring.news_composite(brief["categories"]) if brief else 0.0
-    overall = scoring.overall_score(news, tech["score"], settings.weight_news, settings.weight_technicals)
+    model = current_model()
+    blend = model["blend"]
+    news = scoring.news_composite(brief["categories"], model["multipliers"]) if brief else 0.0
+    overall = scoring.overall_score(news, tech["score"], blend["news"], blend["technicals"])
     align = scoring.alignment(news, tech["score"])
     stale = bool(brief) and brief["generated_at"][:10] != today.isoformat()
 
@@ -90,7 +116,8 @@ def build_dashboard() -> dict:
             "label": scoring.label_for(overall),
             "news_score": news,
             "technical_score": tech["score"],
-            "weights": {"news": settings.weight_news, "technicals": settings.weight_technicals},
+            "weights": {"news": blend["news"], "technicals": blend["technicals"]},
+            "learning_updates": model.get("updates", 0),
             "alignment": align,
         },
         "bias": scoring.trade_bias(overall, align, tech.get("expected_move"), high_impact_today),
@@ -99,7 +126,6 @@ def build_dashboard() -> dict:
         "technicals": tech,
         "events_today": events_today,
         "upcoming_high_impact": upcoming,
-        "history": storage.load("score_history", []),
         "scan": scan_state,
     }
 
@@ -134,7 +160,8 @@ async def run_scan_job() -> None:
             brief = await run_scan(technical_summary(tech), events, progress)
             storage.save("brief_latest", brief)
             storage.save(f"brief_{today_et().isoformat()}", brief)
-            _record_history(brief, tech)
+            grade_predictions()
+            learning.record_prediction(brief, tech, learning.load_model())
         scan_state["message"] = "Scan complete"
     except Exception as exc:
         log.exception("scan failed")
@@ -142,15 +169,6 @@ async def run_scan_job() -> None:
         scan_state["message"] = "Scan failed"
     finally:
         scan_state.update(running=False, finished_at=datetime.now(ET).isoformat())
-
-
-def _record_history(brief: dict, tech: dict) -> None:
-    news = scoring.news_composite(brief["categories"])
-    overall = scoring.overall_score(news, tech["score"], settings.weight_news, settings.weight_technicals)
-    hist = [h for h in storage.load("score_history", []) if h["date"] != today_et().isoformat()]
-    hist.append({"date": today_et().isoformat(), "overall": overall, "news": news,
-                 "technical": tech["score"], "spy_close": tech["price"]})
-    storage.save("score_history", hist[-120:])
 
 
 async def run_calendar_job() -> None:
@@ -241,7 +259,15 @@ async def calendar_refresh():
 
 @app.get("/api/history")
 async def history():
-    return storage.load("score_history", [])
+    await asyncio.to_thread(grade_predictions)
+    return await asyncio.to_thread(learning.history_payload)
+
+
+@app.post("/api/learning/reset")
+async def learning_reset():
+    if settings.demo_mode:
+        raise HTTPException(400, "learning reset is disabled in demo mode")
+    return learning.reset()
 
 
 app.mount("/static", StaticFiles(directory=FRONTEND_DIR), name="static")

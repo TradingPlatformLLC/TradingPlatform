@@ -19,6 +19,7 @@
       <button class="tab active" data-tab="dashboard" role="tab">Dashboard</button>
       <button class="tab" data-tab="spy" role="tab">SPY Analysis</button>
       <button class="tab" data-tab="calendar" role="tab">Calendar</button>
+      <button class="tab" data-tab="history" role="tab">Score History</button>
     </nav>
     <div class="actions">
       <span class="badge" id="modeBadge" hidden>DEMO</span>
@@ -96,10 +97,6 @@
             <div class="card-title">Upcoming high-impact (14 days)</div>
             <ul id="upcoming" class="events"></ul>
           </div>
-          <div class="card">
-            <div class="card-title">Score history</div>
-            <div id="historyChart" class="chart small-chart"></div>
-          </div>
         </div>
       </div>
 
@@ -126,6 +123,41 @@
         <div class="card"><div class="card-title">Signals</div><ul id="signals" class="signals"></ul></div>
         <div class="card"><div class="card-title">Key levels</div><table id="levels" class="kv"></table></div>
         <div class="card"><div class="card-title">Indicators</div><table id="indicators" class="kv"></table></div>
+      </div>
+    </section>
+
+    <!-- ============ SCORE HISTORY ============ -->
+    <section id="tab-history" class="tabpane">
+      <div class="hist-head">
+        <div>
+          <h2>Score history &amp; learning</h2>
+          <div class="muted small" id="histNote">Every scan is saved as a prediction, graded after the close against what SPY actually did, and used to adjust the weights.</div>
+        </div>
+        <div class="spacer"></div>
+        <button class="btn" id="learnReset">Reset learning</button>
+      </div>
+      <div class="stat-row" id="histStats"></div>
+      <div class="card">
+        <div class="card-title">Predicted vs. actual market move</div>
+        <div class="legend" id="histLegend"></div>
+        <div id="histChart" class="chart"></div>
+        <div class="muted small">Actual = SPY's close-to-close move compared with the move the VIX expected: one expected move = 40 points, 2.5 expected moves = 100.</div>
+      </div>
+      <div class="grid-2">
+        <div class="card">
+          <div class="card-title">Learned weights</div>
+          <p class="muted small">1.00 = as scored. Above 1, that kind of news has moved SPY more than its score said, so it now counts for more; below 1, less.</p>
+          <table class="weights" id="weightsTable"></table>
+          <div id="blendRow"></div>
+        </div>
+        <div class="card">
+          <div class="card-title">Learning log</div>
+          <div id="learnLog" class="learn-log"></div>
+        </div>
+      </div>
+      <div class="card" style="margin-top:16px">
+        <div class="card-title">Every prediction</div>
+        <table class="events-table" id="predTable"></table>
       </div>
     </section>
 

@@ -41,6 +41,32 @@ earnings, OPEX and quad witching, market holidays and early closes.
 A local model can't browse the web, so the app gathers the headlines itself (up to 25 from the last
 72 hours per category) and gives them to the model. The model is told to use only those headlines.
 
+**Score History** — the system tracks itself and learns. See below.
+
+## How it learns from its own track record
+
+1. **Track:** every scan is saved as a prediction for that trading day (or the next one, if you
+   scan after the close), with every category score, the technical score and the overall score.
+2. **Grade:** after 4:15 PM ET on that day, the prediction is compared with SPY's actual
+   close-to-close move. The move is measured against the move the VIX expected, so a 1% drop on
+   a calm day counts for more than on a wild day: one expected move = 40 points, 2.5 = 100.
+3. **Learn:** each category has a separate **bearish** and **bullish** multiplier. If war news
+   scored -60 and SPY fell much harder than predicted, the geopolitics bearish multiplier goes up,
+   so similar news scores more bearish next time. If bullish news was followed by a weaker move
+   than predicted, its bullish multiplier goes down. The news-versus-chart blend also shifts toward
+   whichever side pointed the right way. Each day's change is small and capped (multipliers stay
+   between ×0.3 and ×3), and multipliers drift slowly back toward ×1 without new evidence, so one
+   odd day can't wreck the model.
+
+The **Score History** tab shows prediction against reality, accuracy (overall, last 20 days, and
+first half versus second half), the current learned weights, a log of every adjustment with the
+reason, and every prediction (click one for its details). **Reset learning** puts the weights back
+to the defaults but keeps the history.
+
+Be patient with it: daily moves are noisy, so the learning needs weeks of scans to separate real
+patterns from luck, and months for rare events like war news. Days are only graded against real
+SPY data, never sample data. Scanning before the open gives the cleanest grading.
+
 ## How the scores work
 
 | Score | Source |
@@ -112,6 +138,7 @@ backend/
   market_calendar.py  NYSE holidays, early closes, OPEX/quad witching, FOMC dates
   technicals.py       SPY indicators, support/resistance, technical score
   scoring.py          news composite, overall score, alignment, options posture
+  learning.py         prediction tracking, grading against SPY's close, weight learning
   market_data.py      yfinance download + cache + demo series
   categories.py       catalyst categories and weights
 frontend/             dashboard (plain HTML/CSS/JS, no build step)
