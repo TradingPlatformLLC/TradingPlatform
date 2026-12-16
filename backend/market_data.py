@@ -105,6 +105,39 @@ def apply_intraday(daily: pd.DataFrame, intraday: pd.DataFrame | None,
     return df, quote
 
 
+def with_premarket(daily: pd.DataFrame, intraday: pd.DataFrame | None,
+                   now: datetime | None = None) -> tuple[pd.DataFrame, dict | None]:
+    """Before the open, add a provisional bar for today built from pre-market trading, so the
+    technical score reflects where SPY is now rather than yesterday's close.
+
+    Returns (data, info) where info is None if nothing was added. Only used for the technical
+    score on screen: grading always uses the official daily bars."""
+    bars = normalize_intraday(intraday)
+    if bars is None or bars.empty:
+        return daily, None
+    now = now or datetime.now(ET)
+    today = now.date()
+    pre = bars[(bars.index.date == today) & (bars.index.time < OPEN)]
+    if pre.empty or now.time() >= OPEN or pd.Timestamp(today) in daily.index or pd.Timestamp(today) <= daily.index[-1]:
+        return daily, None
+    df = daily.copy()
+    df.loc[pd.Timestamp(today)] = {"Open": float(pre["Open"].iloc[0]), "High": float(pre["High"].max()),
+                                   "Low": float(pre["Low"].min()), "Close": float(pre["Close"].iloc[-1]),
+                                   "Volume": float(pre["Volume"].sum())}
+    return df.sort_index(), {"session": "pre-market", "price": round(float(pre["Close"].iloc[-1]), 2),
+                             "time": pre.index[-1].isoformat()}
+
+
+def get_daily_now(symbol: str, force: bool = False) -> tuple[pd.DataFrame, str, dict | None]:
+    """Like get_daily, plus a provisional pre-market bar for today when there is one."""
+    df, src = get_daily(symbol, force)
+    hit = _CACHE.get(symbol)
+    if src == "demo" or not hit:
+        return df, src, None
+    df2, info = with_premarket(df, hit[3])
+    return df2, src, info
+
+
 def demo_series(symbol: str, days: int = 500, seed: int | None = None) -> pd.DataFrame:
     """A realistic-looking synthetic daily series, used in demo mode and tests."""
     rng = np.random.default_rng(seed if seed is not None else (7 if symbol == "SPY" else 11))

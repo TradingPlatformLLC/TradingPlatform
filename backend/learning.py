@@ -100,6 +100,19 @@ def target_day(now: datetime) -> date:
     return d
 
 
+def made_on_target_day(p: dict) -> bool:
+    try:
+        return datetime.fromisoformat(p["scanned_at"]).astimezone(ET).date().isoformat() == p["target_date"]
+    except (KeyError, ValueError):
+        return False
+
+
+def saved_prediction(now: datetime | None = None) -> dict | None:
+    """The prediction Score History holds for the day a scan right now would predict."""
+    day = target_day(now or datetime.now(ET)).isoformat()
+    return next((p for p in storage.load(PRED_KEY, []) if p["target_date"] == day), None)
+
+
 def record_prediction(brief: dict, tech: dict, model: dict, now: datetime | None = None) -> dict:
     now = now or datetime.now(ET)
     comps = [{"key": c.get("key") or c["name"], "name": c["name"], "score": c["score"], "weight": c["weight"],
@@ -124,9 +137,14 @@ def record_prediction(brief: dict, tech: dict, model: dict, now: datetime | None
         "outcome": None,
         "learned": False,
     }
-    preds = [p for p in storage.load(PRED_KEY, []) if not (p["target_date"] == rec["target_date"] and not p["outcome"])]
-    if any(p["target_date"] == rec["target_date"] for p in preds):
-        return rec  # that day is already graded; keep the original prediction
+    preds = storage.load(PRED_KEY, [])
+    existing = next((p for p in preds if p["target_date"] == rec["target_date"]), None)
+    # One prediction per trading day: the first full scan made ON that day. A scan from the evening or
+    # weekend before is a stand-in until then; later scans that day (and quick updates) only refresh
+    # the screen, so the history grades what you saw when you first planned the day.
+    if existing and (existing.get("outcome") or made_on_target_day(existing)):
+        return {**existing, "kept": True}
+    preds = [p for p in preds if p is not existing]
     preds.append(rec)
     preds.sort(key=lambda p: p["target_date"])
     storage.save(PRED_KEY, preds[-500:])

@@ -554,6 +554,16 @@ document.querySelectorAll("#chartSpan button").forEach((b) => b.addEventListener
   renderPriceChart(!intraCache[chartSpan]);
 }));
 
+function techNoteHtml(t, saved) {  // when this breakdown was worked out, and what Score History keeps
+  const parts = [];
+  if (t.computed_at) parts.push(`Live · updated ${esc(fmtTime(t.computed_at))}${t.provisional ? ` using the pre-market price ${fmt(t.provisional.price, 2)} (as of ${esc(fmtTime(t.provisional.time))}) as today's bar` : ""}.`);
+  if (saved) {
+    const day = dayIn(MARKET_TZ, saved.scanned_at) === saved.target_date ? "today's first scan" : "the latest scan";
+    parts.push(`Score History saved ${signed(saved.tech_score)} from ${day} at ${esc(fmtTime(saved.scanned_at))}${saved.first_of_day ? " – quick updates and later scans don't change it" : " – the first scan on the day will replace it"}.`);
+  }
+  return parts.join(" ");
+}
+
 function renderSpy(t) {
   $("spyLive").innerHTML = spyLiveHtml(t);
   $("dataSource").textContent = t.data_source === "demo" ? "(sample data – live download unavailable)" : "";
@@ -563,6 +573,7 @@ function renderSpy(t) {
   const learnedNote = t.score_raw != null && Math.round(t.score_raw) !== Math.round(t.score)
     ? ` · ${signed(t.score_raw)} before learned weights` : "";
   $("trendText").textContent = `${t.label} · ${t.trend}${learnedNote}`;
+  $("techNote").innerHTML = techNoteHtml(t, state.dash?.saved_prediction);
   $("components").innerHTML = t.components.map((c) => `
     <div class="comp"><div class="comp-head"><span>${esc(c.name)} <span class="muted small">(${Math.round(c.weight * 100)}%)</span>
       ${c.learned != null && Math.abs(c.learned - 1) >= 0.02 ? `<span class="learned-chip" title="Learned from the score history: this part's ${c.score > 0 ? "bullish" : "bearish"} readings count ×${fmt(c.learned, 2)}">learned ×${fmt(c.learned, 2)}</span>` : ""}</span>
@@ -949,7 +960,9 @@ function renderScan(s) {
     const took = s.started_at && s.finished_at ? Math.round((new Date(s.finished_at) - new Date(s.started_at)) / 1000) : null;
     const dur = took == null ? "" : took >= 60 ? ` in ${Math.floor(took / 60)} min ${took % 60} s` : ` in ${took} s`;
     $("scanFill").style.width = "100%";
-    $("scanMsg").textContent = `✓ Scan finished${at ? ` at ${at}` : ""}${dur} – dashboard, scores and history are updated`;
+    $("scanMsg").textContent = `✓ Scan finished${at ? ` at ${at}` : ""}${dur} – ` + (s.history_kept_from
+      ? `dashboard and scores are updated. Score History keeps today's first scan (${fmtTime(s.history_kept_from)})`
+      : "dashboard, scores and history are updated");
   } else if (s.status === "failed") {
     $("scanMsg").textContent = "✕ Scan failed – see the message above";
   } else if (s.status === "skipped") {
