@@ -27,6 +27,7 @@ MAX_MESSAGE_CHARS = 4000
 CHAT_CTX = 16384        # the snapshot is ~3-5k tokens; leave room for thinking and the answer
 CHAT_MIN_TOKENS = 2048  # thinking + answer get whatever the context has left, never less than this
 MAX_CONTINUES = 3       # an answer that still runs out of room is continued this many times
+THINK_BUDGET = 3000     # tokens of thinking allowed before the answer; past this it answers with thinking off
 
 HOW_SCORES_WORK = f"""HOW THE APP'S NUMBERS ARE MADE (use this to explain; never contradict it)
 
@@ -428,8 +429,10 @@ def _answer_room(messages: list[dict]) -> int:
     return max(CHAT_MIN_TOKENS, int(max(settings.ollama_num_ctx, CHAT_CTX) - prompt - 512))
 
 
-async def _stream_once(kwargs: dict, result: dict) -> AsyncIterator[dict]:
-    """One streamed model call. Fills result: text written, and whether it ran out of room."""
+async def _stream_once(kwargs: dict, result: dict, think_budget: int | None = None) -> AsyncIterator[dict]:
+    """One streamed model call. Fills result: text written, and whether it ran out of room. With
+    `think_budget` (tokens), a model still thinking past it with no answer yet is stopped
+    ("overthought"), so the caller can ask again with thinking off instead of waiting it out."""
     from . import llm
 
     try:
@@ -446,9 +449,20 @@ async def _stream_once(kwargs: dict, result: dict) -> AsyncIterator[dict]:
         except StopAsyncIteration:
             break
         msg = part.message
-        if getattr(msg, "thinking", None) and not result.get("thought"):
+        thought = getattr(msg, "thinking", None) or ""
+        if thought and not result.get("thought"):
             result["thought"] = True
             yield {"type": "thinking"}
+        result["thinking_chars"] = result.get("thinking_chars", 0) + len(thought)
+        if think_budget and not result.get("text") and result["thinking_chars"] / 3.5 > think_budget:
+            result["overthought"] = True
+            close = getattr(it, "aclose", None) or getattr(stream, "aclose", None)
+            if close:
+                try:
+                    await close()
+                except Exception:
+                    pass
+            break
         if msg.content:
             result["text"] = result.get("text", "") + msg.content
             yield {"type": "text", "text": msg.content}
@@ -462,8 +476,9 @@ async def stream_answer(messages: list[dict]) -> AsyncIterator[dict]:
 
     Answers are never left cut off: the model gets all the room the context has left, and if it
     still runs out, it is asked to carry on from where it stopped (thinking off, so the room goes to
-    the answer) and the parts are joined. If it spent all its room thinking, it answers again with
-    thinking off."""
+    the answer) and the parts are joined. If it thinks past THINK_BUDGET (or spends all its room
+    thinking) before writing anything, it is stopped and answers again with thinking off; if that
+    still comes back empty it is asked once more to answer directly."""
     from . import llm
 
     think = llm._think_value()
@@ -475,18 +490,27 @@ async def stream_answer(messages: list[dict]) -> AsyncIterator[dict]:
         if think is not None:
             kwargs["think"] = think
         result: dict = {}
-        async for ev in _stream_once(kwargs, result):
+        budget = min(THINK_BUDGET, _answer_room(messages) // 2) if think is not False else None
+        async for ev in _stream_once(kwargs, result, budget):
             yield ev
         answer = result.get("text", "")
-        if result.get("cut_off") and not answer.strip():
-            # All its room went on thinking: answer directly.
+        direct = messages[:-1] + [{**messages[-1], "content": messages[-1]["content"]
+                                   + "\n\n(Answer directly now: no long deliberation, just the explanation.)"}]
+        for attempt in (messages, direct):  # no answer yet: ask again, thinking off
+            if answer.strip():
+                break
             result = {}
-            retry = {**base, "messages": messages, "options": opts(messages)}
+            retry = {**base, "messages": attempt, "options": opts(attempt)}
             if think is not None:
                 retry["think"] = False
-            async for ev in _stream_once(retry, result):
+            async for ev in _stream_once(retry, result, THINK_BUDGET):
                 yield ev
             answer = result.get("text", "")
+        if not answer.strip():
+            yield {"type": "error", "message": "The model sent back an empty answer three times. Check that Ollama is "
+                                               f"running and that '{settings.ollama_model}' works (ollama run "
+                                               f"{settings.ollama_model}), then ask again."}
+            return
         for _ in range(MAX_CONTINUES):
             if not result.get("cut_off") or not answer.strip():
                 break

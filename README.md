@@ -60,7 +60,9 @@ chart part, the indicator values and levels, the learned weights and recent grad
 it explains the real numbers rather than guessing. Answers appear as they're written; **Stop** cuts
 one short, **New chat** starts over, and the conversation is kept if you refresh the page. If a full
 scan is running, answers wait until Ollama is free. Turning AI thinking off in Settings makes
-answers come back faster.
+answers come back faster. Answers always finish: one that runs out of room is continued where it
+stopped, and if the model keeps thinking (about 3,000 tokens) without starting the answer, it is
+stopped and asked again with thinking off, so you get an answer instead of a long silent wait.
 
 **Calendar** — month view and list of market-moving dates: CPI/PPI/PCE, jobs, FOMC, mega-cap
 earnings, OPEX and quad witching, market holidays and early closes.
