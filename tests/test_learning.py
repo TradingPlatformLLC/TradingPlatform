@@ -125,8 +125,14 @@ def test_demo_simulation_learns_hidden_sensitivities():
     assert avg(lambda m: m["multipliers"]["geopolitics"]["neg"]) > 1.15
     assert avg(lambda m: m["multipliers"]["earnings"]["pos"]) > 1.1
     assert avg(lambda m: m["multipliers"]["sentiment"]["pos"]) < 0.92
-    assert avg(lambda m: (m["tech_multipliers"]["momentum"]["pos"] + m["tech_multipliers"]["momentum"]["neg"]) / 2) > 1.08
-    assert avg(lambda m: (m["tech_multipliers"]["volatility"]["pos"] + m["tech_multipliers"]["volatility"]["neg"]) / 2) < 0.95
+    # Chart parts are judged against the parts with no hidden effect: the 120 Sessions chart is only one
+    # share of the learned chart mix, so all of its parts drift up together to make up for that share.
+    part = lambda m, k: (m["tech_multipliers"][k]["pos"] + m["tech_multipliers"][k]["neg"]) / 2  # noqa: E731
+    plain = lambda m: mean(part(m, k) for k in ("trend", "short_term", "support_resistance"))  # noqa: E731
+    assert avg(lambda m: part(m, "momentum") / plain(m)) > 1.08
+    assert avg(lambda m: part(m, "volatility") / plain(m)) < 0.9
+    # ...and the chart mix learns that the simulated 1-day chart reads the day best.
+    assert avg(lambda m: m["chart_mixes"]["1-2dte"]["1d"]) > avg(lambda m: m["chart_mixes"]["1-2dte"]["5d"]) + 0.2
     assert abs(avg(lambda m: m["multipliers"]["economy"]["pos"]) - 1) < 0.2
 
 
@@ -228,3 +234,73 @@ def test_each_chart_score_is_graded_at_its_own_horizon():
     assert g["5d"]["return_pct"] == round((590 / 600 - 1) * 100, 2)
     st = learning.stats(storage.load("predictions"))["charts"]
     assert st["5d"]["count"] == 1 and st["1d"]["hit_rate"] == 100.0
+
+
+def bars(rows, start="2026-12-14"):
+    """Daily SPY bars from (open, close) pairs on consecutive trading days."""
+    from backend.market_calendar import is_trading_day
+
+    days, d = [], pd.Timestamp(start)
+    while len(days) < len(rows):
+        if is_trading_day(d.date()):
+            days.append(d)
+        d += pd.Timedelta(days=1)
+    return pd.DataFrame({"Open": [o for o, _ in rows], "High": [max(r) for r in rows], "Low": [min(r) for r in rows],
+                         "Close": [c for _, c in rows], "Volume": [1] * len(rows)}, index=pd.DatetimeIndex(days))
+
+
+def test_0dte_is_graded_open_to_close():
+    from backend import user_settings
+    user_settings.update({"trade_style": "0dte"})
+    record("2026-12-15", earnings=70)
+    rec = storage.load("predictions")[0]
+    assert rec["horizon"] == "0dte"
+    # gapped up 1% overnight, then fell 0.5% from the open: a bearish day for a 0DTE trader
+    out = learning.grade(rec, bars([(600, 600), (606, 603)]), datetime(2026, 12, 15, 17, 0, tzinfo=ET))
+    assert out["prev_close"] == 606 and out["return_pct"] == pytest.approx(-0.5, abs=0.01)
+    assert out["actual_score"] < 0 and out["horizon"] == "0dte"
+    # the same bars graded close-to-close (1-2 DTE) are bullish
+    out = learning.grade({**rec, "horizon": "1-2dte"}, bars([(600, 600), (606, 603)]),
+                         datetime(2026, 12, 15, 17, 0, tzinfo=ET))
+    assert out["prev_close"] == 600 and out["actual_score"] > 0
+
+
+def test_weekly_waits_for_five_trading_days():
+    from backend import user_settings
+    user_settings.update({"trade_style": "weekly"})
+    record("2026-12-15", earnings=70)
+    rec = storage.load("predictions")[0]
+    spy = bars([(600, 600), (600, 601), (601, 602), (602, 603), (603, 604), (604, 606)])
+    assert learning.grade(rec, spy.iloc[:5], datetime(2026, 12, 22, 9, 0, tzinfo=ET)) is None  # only 4 days in
+    out = learning.grade(rec, spy, datetime(2026, 12, 23, 9, 0, tzinfo=ET))
+    assert out["days"] == 5 and out["close"] == 606 and out["end_date"] == spy.index[-1].date().isoformat()
+    # a 1% move over a week is smaller in expected moves than in one day (expected move x sqrt 5)
+    assert out["actual_score"] == pytest.approx(learning.actual_score(1.0, rec["expected_move_pct"] * 5 ** 0.5), abs=0.2)
+    # the waiting card counts the days done
+    v = learning.preview(rec, spy.iloc[:4], None, learning.load_model(), datetime(2026, 12, 18, 12, 0, tzinfo=ET))
+    assert v["days_done"] == 3
+
+
+def test_chart_mix_moves_toward_the_chart_that_was_right_for_that_style_only():
+    model = learning.default_model()
+    comps = [{"key": "trend", "name": "Trend", "score": -40.0, "weight": 1.0, "detail": ""}]
+    rec = {"categories": cats(), "tech_score": -40.0, "tech_raw": -40.0, "tech_components": comps,
+           "tech_frames": {"1d": {"score": 60.0}, "5d": {"score": -30.0}}, "horizon": "0dte", "overall": 0.0,
+           "target_date": "2026-12-15",
+           "outcome": {"actual_score": 60.0, "return_pct": 1.5}}
+    before = dict(model["chart_mixes"]["0dte"])
+    weekly = dict(model["chart_mixes"]["weekly"])
+    changes = learning.learn(rec, model)
+    after = model["chart_mixes"]["0dte"]
+    assert after["1d"] > before["1d"] and after["120"] < before["120"]  # the 1-day chart called the rally
+    assert model["chart_mixes"]["weekly"] == weekly                     # other styles keep their own mix
+    assert any(c["key"] == "chart_mix" and "0DTE" in c["text"] for c in changes)
+    assert sum(after.values()) == pytest.approx(1.0, abs=0.01)
+
+
+def test_predict_uses_the_chart_mix_of_the_chosen_style():
+    model = learning.default_model()
+    frames = {"1d": 80.0, "5d": -80.0}
+    _, zero = learning.predict(cats(), 0.0, model, None, frames, "0dte")   # leans on 1 Day
+    _, week = learning.predict(cats(), 0.0, model, None, frames, "weekly")  # leans on 1 Week
+    assert zero > 0 > week

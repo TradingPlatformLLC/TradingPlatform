@@ -89,13 +89,16 @@ function setScore(el, s) {
 }
 
 /* Dashboard time period: which chart's technical score the day score and options posture use.
-   120 Sessions is the default and the one saved as the day's prediction. */
-let dashSpan = localStorage.getItem("dashSpan") || "120";
+   The learned mix of all three charts is the default and the one saved as the day's prediction. */
+let dashSpan = localStorage.getItem("dashSpan") || "mix";
+const mixText = (mix) => ["1d", "5d", "120"].filter((s) => mix?.[s] != null)
+  .map((s) => `${FRAME_INFO[s].name} ${Math.round(mix[s] * 100)}%`).join(" · ");
 function dashView(d) {
   const v = d.views?.[dashSpan];
-  if (dashSpan === "120" || !v) {
-    return { span: "120", missing: dashSpan !== "120" && !v, o: d.overall, b: d.bias,
-      techLabel: `${d.technicals.label} · ${d.technicals.trend}` };
+  if (dashSpan === "mix" || !v) {
+    const m = d.views?.mix;
+    return { span: "mix", missing: dashSpan !== "mix" && !v, o: d.overall, b: d.bias,
+      techLabel: m ? `${m.technical_label} · ${m.trend}` : `${d.technicals.label} · ${d.technicals.trend}` };
   }
   return { span: dashSpan, missing: false, b: v.bias, techLabel: `${v.technical_label} · ${v.trend}`,
     o: { ...d.overall, score: v.overall.score, label: v.overall.label, technical_score: v.technical_score, alignment: v.overall.alignment } };
@@ -115,10 +118,12 @@ function renderDashboard(d) {
     const v = d.views?.[x.dataset.span];
     x.title = v ? `Day score ${signed(v.overall.score)} using the ${FRAME_INFO[x.dataset.span].name} technical score (${signed(v.technical_score)})` : "Not enough data yet";
   });
+  const style = TRADE_STYLE_NAMES[d.overall.trade_style] || "";
   $("dashSpanNote").textContent = view.missing
-    ? `Not enough ${FRAME_INFO[dashSpan].bars} yet – showing 120 Sessions.`
-    : dashSpan === "120" ? "Daily chart, with learned weights – this is what Score History saves and grades."
-    : `Uses the ${FRAME_INFO[dashSpan].name} chart's technical score (${FRAME_INFO[dashSpan].bars}, plain weights). Score History still saves the 120 Sessions version.`;
+    ? `Not enough ${FRAME_INFO[dashSpan].bars} yet – showing the learned mix.`
+    : dashSpan === "mix" ? `Learned mix of the three charts (${mixText(d.overall.chart_mix)}), tuned for ${style} – this is what Score History saves and grades.`
+    : dashSpan === "120" ? "Daily chart only, with learned weights. Score History saves the learned mix."
+    : `Uses only the ${FRAME_INFO[dashSpan].name} chart's technical score (${FRAME_INFO[dashSpan].bars}, plain weights). Score History saves the learned mix.`;
   $("asOf").textContent = `As of ${fmtDateTime(d.as_of)} · ${d.market_open_today ? "Market open today" : "Market closed today"} · AI: ${d.model}`;
   $("modeBadge").hidden = !d.demo_mode;
 
@@ -129,7 +134,9 @@ function renderDashboard(d) {
   $("overallWeights").textContent = `News ${Math.round(o.weights.news * 100)}% · Technicals ${Math.round(o.weights.technicals * 100)}%`
     + (o.learning_updates ? ` · learned from ${o.learning_updates} day${o.learning_updates === 1 ? "" : "s"}` : "");
   $("gaugeMarker").style.left = `${(o.score + 100) / 2}%`;
-  $("overallAsk").dataset.ask = `Why is today's overall day score ${signed(o.score)} on the ${FRAME_INFO[view.span].name} time period? `
+  $("overallAsk").dataset.ask = view.span === "mix"
+    ? `Why is today's overall day score ${signed(o.score)} with the learned chart mix? Walk me through the news score and how the three charts were mixed into the technical score.`
+    : `Why is today's overall day score ${signed(o.score)} on the ${FRAME_INFO[view.span].name} time period? `
     + `Walk me through the news score and the ${FRAME_INFO[view.span].name} technical score.`;
   $("alignment").className = `alignment ${o.alignment.status}`;
   $("alignment").textContent = o.alignment.text;
@@ -591,10 +598,12 @@ document.querySelectorAll("#chartSpan button").forEach((b) => b.addEventListener
 /* The technical breakdown follows the chart: 1 Day scores the 5-minute bars, 1 Week the 15-minute bars,
    120 Sessions the daily bars (the one the overall day score and the learning use). */
 const FRAME_INFO = {
+  "mix": { name: "Learned mix", bars: "all three charts" },
   "1d": { name: "1 Day", bars: "5-minute bars", prior: "Prior-day", ext: "Session" },
   "5d": { name: "1 Week", bars: "15-minute bars", prior: "Prior-week", ext: "5-day" },
   "120": { name: "120 Sessions", bars: "daily bars", prior: "Prior-day", ext: "52-week" },
 };
+const TRADE_STYLE_NAMES = { "0dte": "0DTE", "1-2dte": "1–2 DTE", "weekly": "weekly (3–7 DTE)" };
 const frameOf = (t, span) => (span === "120" ? t : t.frames?.[span] || null);
 
 function techNoteHtml(t, f, span, saved) {  // when this breakdown was worked out, and what Score History keeps
@@ -892,20 +901,32 @@ const pctMove = (r) => `<span class="${r >= 0 ? "bull-text" : "bear-text"}">${r 
 const previewSource = (v) => v.source === "pre-market" ? `pre-market ${fmtTime(v.as_of)}`
   : v.source === "closed" ? "at the close (official 4:15 PM ET)" : `as of ${fmtTime(v.as_of)}`;
 
+/* How a prediction is graded depends on what was traded when it was made: 0DTE from that day's open to
+   its close, 1–2 DTE from the previous close, weekly over 5 trading days. */
+const horizonOf = (p) => p.outcome?.horizon || p.preview?.horizon || p.horizon || "1-2dte";
+const horizonDays = (p) => (horizonOf(p) === "weekly" ? 5 : 1);
+const startName = (p) => (horizonOf(p) === "0dte" ? "open" : "previous close");
+const horizonText = (p) => ({ "0dte": "0DTE – graded on that day's open-to-close move",
+  "1-2dte": "1–2 DTE – graded on the close-to-close move",
+  "weekly": "weekly – graded on the move over 5 trading days" })[horizonOf(p)];
+const gradeWhen = (p) => (horizonDays(p) > 1
+  ? `after the 5th trading day's close${p.preview?.days_done != null ? ` (${p.preview.days_done} of 5 done)` : ""}` : "after 4:15 PM ET using the official close");
+
 function previewHtml(p, full) {  // the grade a waiting day would get if SPY closed at the latest price
   const v = p.preview;
-  const head = `<p>SPY is at <strong>${fmt(v.price, 2)}</strong> (${pctMove(v.return_pct)} vs the ${fmt(v.prev_close, 2)} previous close, ${esc(previewSource(v))}).
-    If it closed there, the actual score would be <strong class="${tone(v.actual_score)}-text">${signed(v.actual_score)} ${esc(v.actual_label)}</strong>
+  const days = horizonDays(p), em = (p.expected_move_pct || 1) * Math.sqrt(days);
+  const head = `<p>SPY is at <strong>${fmt(v.price, 2)}</strong> (${pctMove(v.return_pct)} vs the ${fmt(v.prev_close, 2)} ${startName(p)}, ${esc(previewSource(v))}${days > 1 && v.days_done != null ? `, ${v.days_done} of 5 trading days` : ""}).
+    If it ${days > 1 ? "ended the 5 days" : "closed"} there, the actual score would be <strong class="${tone(v.actual_score)}-text">${signed(v.actual_score)} ${esc(v.actual_label)}</strong>
     against the predicted <strong class="${tone(p.overall)}-text">${signed(p.overall)}</strong>: error ${signed(v.error)} ·
     <span class="hit ${v.direction_hit ? "yes" : "no"}">${v.direction_hit ? "✓ right call" : "✗ wrong call"}</span>.</p>`;
   const rule = Math.abs(p.overall) < 20
-    ? `The prediction was Neutral (${signed(p.overall)}), so it counts as right if the actual score stays between −19 and +19 (a move of less than about ${fmt(0.5 * (p.expected_move_pct || 1), 2)}%).`
-    : `The prediction was ${p.overall > 0 ? "bullish" : "bearish"}, so it counts as right if SPY closes ${p.overall > 0 ? "above" : "below"} ${fmt(v.prev_close, 2)}.`;
+    ? `The prediction was Neutral (${signed(p.overall)}), so it counts as right if the actual score stays between −19 and +19 (a move of less than about ${fmt(0.5 * em, 2)}%).`
+    : `The prediction was ${p.overall > 0 ? "bullish" : "bearish"}, so it counts as right if SPY ${days > 1 ? "ends the 5 trading days" : "closes"} ${p.overall > 0 ? "above" : "below"} the ${startName(p)} ${fmt(v.prev_close, 2)}.`;
   const learn = v.adjustments?.length
     ? `<ul>${v.adjustments.map((a) => `<li>${esc(a.text)}</li>`).join("")}</ul>` : `<p class="muted small">No meaningful weight changes – the prediction is close to the move so far.</p>`;
-  return `${head}<p class="muted small">${esc(rule)} One expected move (±${fmt(p.expected_move_pct || 1, 2)}% today, from the VIX) = 40 points.</p>
-    ${full ? `<h4>What the model would learn if it closed here</h4>${learn}` : ""}
-    <p class="muted small">Nothing is saved yet – the real grade and learning happen after 4:15 PM ET using the official close.</p>`;
+  return `${head}<p class="muted small">Graded as ${esc(horizonText(p))}. ${esc(rule)} One expected move (±${fmt(em, 2)}% ${days > 1 ? "over 5 days" : "for the day"}, from the VIX) = 40 points.</p>
+    ${full ? `<h4>What the model would learn if it ${days > 1 ? "ended" : "closed"} here</h4>${learn}` : ""}
+    <p class="muted small">Nothing is saved yet – the real grade and learning happen ${esc(gradeWhen(p))}.</p>`;
 }
 
 function renderLiveGrade(h) {
@@ -913,7 +934,7 @@ function renderLiveGrade(h) {
   if (!p) { $("liveGrade").innerHTML = ""; return; }
   const wasOpen = $("liveGrade").querySelector("details")?.open;
   $("liveGrade").innerHTML = `<div class="card live-grade">
-    <div class="card-title">${esc(shortDate(p.target_date))} so far – waiting for the close <span class="live-tag">not final</span></div>
+    <div class="card-title">${esc(shortDate(p.target_date))} so far – waiting for ${horizonDays(p) > 1 ? "the 5th trading day's close" : "the close"} <span class="live-tag">not final</span></div>
     ${previewHtml(p, false)}
     ${p.preview.adjustments?.length ? `<details class="comp-why"><summary>What the model would learn if it closed here (${p.preview.adjustments.length} change${p.preview.adjustments.length === 1 ? "" : "s"})</summary>
       <ul>${p.preview.adjustments.map((a) => `<li>${esc(a.text)}</li>`).join("")}</ul></details>` : ""}
@@ -979,7 +1000,13 @@ function renderHistoryTab(h) {
     }).join("");
   const b = h.model.blend;
   $("blendRow").innerHTML = `<h4>News vs. chart</h4><div>News <strong>${Math.round(b.news * 100)}%</strong> · SPY technicals <strong>${Math.round(b.technicals * 100)}%</strong>
-    <span class="muted small">· ${h.model.updates || 0} learning update${h.model.updates === 1 ? "" : "s"}</span></div>`;
+    <span class="muted small">· ${h.model.updates || 0} learning update${h.model.updates === 1 ? "" : "s"}</span></div>
+    <h4>Chart mix</h4><p class="muted small">How much each chart counts in the technical score. Each trading style (Settings → What I trade) learns its own mix from the predictions graded its way.</p>
+    <table class="weights">${["0dte", "1-2dte", "weekly"].filter((k) => h.model.chart_mixes?.[k]).map((k) => {
+      const m = h.model.chart_mixes[k], tot = ["1d", "5d", "120"].reduce((a, s) => a + (m[s] || 0), 0) || 1;
+      return `<tr${k === h.trade_style ? ` class="current-style"` : ""}><td>${esc(h.style_names?.[k] || k)}${k === h.trade_style ? ` <span class="muted small">· in use</span>` : ""}</td>
+        ${["1d", "5d", "120"].map((s) => `<td>${FRAME_INFO[s].name} <strong>${Math.round((m[s] || 0) / tot * 100)}%</strong></td>`).join("")}</tr>`;
+    }).join("")}</table>`;
 
   const log = (h.model.log || []).slice().reverse();
   $("learnLog").innerHTML = log.length ? log.map((l) => `<div class="entry">
@@ -1015,7 +1042,7 @@ function renderHistoryTab(h) {
         <td>${esc(shortDate(p.target_date))}</td>
         <td><strong class="${tone(p.overall)}-text">${signed(p.overall)}</strong> <span class="muted small">${esc(p.label)}</span></td>
         ${tfCell(p)}
-        <td>${o ? pctMove(o.return_pct) : "<span class='muted'>waiting for close</span>"}</td>
+        <td>${o ? `${pctMove(o.return_pct)}${o.horizon === "0dte" ? ` <span class="muted small">open→close</span>` : o.days > 1 ? ` <span class="muted small">5 days</span>` : ""}` : `<span class='muted'>${horizonDays(p) > 1 ? "waiting for 5 days" : "waiting for close"}</span>`}</td>
         <td>${o ? `<strong class="${tone(o.actual_score)}-text">${signed(o.actual_score)}</strong> <span class="muted small">${esc(o.actual_label)}</span>` : ""}</td>
         <td>${o ? signed(o.error) : ""}</td>
         <td>${o ? `<span class="hit ${o.direction_hit ? "yes" : "no"}">${o.direction_hit ? "✓ right" : "✗ wrong"}</span>` : ""}</td></tr>`;
@@ -1084,13 +1111,18 @@ function openPrediction(p, anchor) {
   $("modalBody").innerHTML = `
     <div class="meta"><span>Prediction for ${esc(new Date(p.target_date + "T12:00:00").toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric", year: "numeric" }))}</span></div>
     <h3 id="modalTitle">Predicted <span class="${tone(p.overall)}-text">${signed(p.overall)} ${esc(p.label)}</span></h3>
-    <div class="numbers">News ${signed(p.news_score)} · SPY technicals ${signed(p.tech_score)}${p.expected_move_pct ? ` · expected move ±${fmt(p.expected_move_pct, 2)}%` : ""}</div>
-    <h4>${o || !p.preview ? "What actually happened" : "So far today"}</h4>
-    ${o ? `<p>SPY closed at ${fmt(o.close, 2)} (${o.return_pct >= 0 ? "+" : ""}${fmt(o.return_pct, 2)}%), an actual score of
+    <div class="numbers">News ${signed(p.news_score)} · SPY technicals ${signed(p.tech_mix_score ?? p.tech_score)}${p.expected_move_pct ? ` · expected move ±${fmt(p.expected_move_pct, 2)}%` : ""}</div>
+    ${p.chart_mix ? `<div class="muted small">Technicals = learned chart mix: ${esc(["1d", "5d", "120"].filter((s) => p.chart_mix[s] != null)
+      .map((s) => `${FRAME_INFO[s].name} ${signed(s === "120" ? p.tech_score : p.tech_frames?.[s]?.score)} × ${Math.round(p.chart_mix[s] * 100)}%`).join(" · "))}</div>` : ""}
+    ${p.horizon && !(!o && p.preview) ? `<div class="muted small">Graded as ${esc(horizonText(p))}.</div>` : ""}
+    <h4>${o || !p.preview ? "What actually happened" : "So far"}</h4>
+    ${o ? `<p>${o.horizon === "0dte" ? `SPY went from the ${fmt(o.prev_close, 2)} open to a ${fmt(o.close, 2)} close`
+      : o.days > 1 ? `Over the 5 trading days to ${esc(shortDate(o.end_date))} SPY went from ${fmt(o.prev_close, 2)} to ${fmt(o.close, 2)}`
+      : `SPY closed at ${fmt(o.close, 2)}`} (${o.return_pct >= 0 ? "+" : ""}${fmt(o.return_pct, 2)}%), an actual score of
        <strong class="${tone(o.actual_score)}-text">${signed(o.actual_score)} ${esc(o.actual_label)}</strong>.
        Error ${signed(o.error)} · <span class="hit ${o.direction_hit ? "yes" : "no"}">${o.direction_hit ? "✓ right call" : "✗ wrong call"}</span></p>`
       : p.preview ? `<p class="muted small"><span class="live-tag">so far</span> Not graded yet – this is where it stands right now.</p>${previewHtml(p, true)}`
-      : `<p class="muted">Not graded yet – waiting for the close on this day.</p>`}
+      : `<p class="muted">Not graded yet – waiting for ${horizonDays(p) > 1 ? "the close 5 trading days on" : "the close on this day"}.</p>`}
     <h4>SPY technicals at the time</h4>
     <div id="predFrames" data-date="${esc(p.target_date)}">${techFramesHtml(p, "120")}</div>
     <h4>News category scores at the time</h4>
@@ -1213,6 +1245,13 @@ function settingsHtml() {
         All times in the app – events, charts, scans, the AI briefing – are shown in this zone.</div>
     </div>
     <div class="set-group">
+      <h4>Trading</h4>
+      <label class="set-row"><span>What I trade<small>Sets how new predictions are graded and which learned chart mix the day score uses</small></span>
+        <select data-set="trade_style">${Object.entries(s.trade_styles || {}).map(([v, l]) => opt(v, l, s.trade_style)).join("")}</select></label>
+      <div class="muted small">Each choice keeps its own learned mix of the 1 Day, 1 Week and 120 Sessions charts.
+        Predictions already saved keep the grading they were made with.</div>
+    </div>
+    <div class="set-group">
       <h4>Scans</h4>
       <label class="set-row"><span>Full scan when the program starts<small>Skipped if one ran in the last hour</small></span>
         <input type="checkbox" data-set="scan_on_start" ${s.scan_on_start ? "checked" : ""}></label>
@@ -1264,6 +1303,7 @@ $("modalBody").addEventListener("change", async (ev) => {
       $("modalBody").querySelector(`[data-set="${focusKey}"]`)?.focus();
     }
     if (timeChanged) rerenderTimes();
+    if (key === "trade_style") { loadDashboard(); if (state.hist) loadHistory(); }
     if (key === "quick_update_minutes" && state.dash) { state.dash.quick.interval_minutes = settingsData.quick_update_minutes; renderNewsWatch(state.dash); }
     $("setStatus").textContent = "Saved ✓";
     $("setStatus").className = "set-status bull-text small";

@@ -65,3 +65,12 @@ def test_chart_settings_merge_and_validate():
         user_settings.update({"chart": {"rsi_on_moon": True}})
     with pytest.raises(ValueError):
         user_settings.update({"chart": {"type": "renko"}})
+
+
+def test_trade_style_defaults_to_1_2_dte_and_is_validated():
+    assert user_settings.get()["trade_style"] == "1-2dte"
+    assert set(user_settings.public()["trade_styles"]) == {"0dte", "1-2dte", "weekly"}
+    user_settings.update({"trade_style": "weekly"})
+    assert user_settings.get()["trade_style"] == "weekly"
+    with pytest.raises(ValueError):
+        user_settings.update({"trade_style": "monthly"})

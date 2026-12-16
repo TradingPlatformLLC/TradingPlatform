@@ -19,11 +19,12 @@ your own computer.
 - **SPY options posture**: directional bias, confidence, a plain-language strategy idea, the
   VIX-implied expected move for the day and week, and cautions (e.g. CPI at 8:30 today).
 - **AI daily summary**: briefing, key takeaways, what to watch today, upside/downside risks.
-- **Time period toggle** (1 Day · 1 Week · 120 Sessions) at the top: switches which chart's
+- **Time period toggle** (Learned mix · 1 Day · 1 Week · 120 Sessions) at the top: switches which
   technical score the SPY technicals tile, the overall day score, the alignment check and the options
-  posture use. The news score is the same in all three. 120 Sessions (daily bars, learned weights) is
-  the default and the version Score History saves and grades; 1 Day and 1 Week use plain weights. The
-  choice is remembered.
+  posture use. The news score is the same in all of them. **Learned mix** is the default and the
+  version Score History saves and grades: a blend of all three charts' technical scores whose weights
+  the program learns (see "The chart mix" below). The other choices show one chart alone (120 Sessions
+  with learned weights, 1 Day and 1 Week with plain weights). The choice is remembered.
 - **Catalyst categories**, each scored with confidence, headline, rationale and sources (click a card).
 - Today's events, upcoming high-impact events, and a score history chart.
 
@@ -36,8 +37,8 @@ history), and on **120 Sessions** the daily bars. The chips above the score show
 click one to switch. The signals, key levels and indicators below follow the chart too. On the
 intraday charts the averages, RSI and MACD are per bar, the short-term move is the last hour (1 Day)
 or day (1 Week) compared with a normal move of that length, and the prior range and highs/lows are
-the prior day and session (1 Day) or prior week and 5 days (1 Week). The daily (120 Sessions) score
-is the one used in the overall day score and the learning. Every saved prediction keeps all three
+the prior day and session (1 Day) or prior week and 5 days (1 Week). The overall day score uses
+the learned mix of all three (below). Every saved prediction keeps all three
 breakdowns: Score History shows them side by side ("Chart scores 1D · 1W · 120") and the
 prediction pop-up has a tab for each.
 
@@ -81,8 +82,14 @@ A local model can't browse the web, so the app gathers the headlines itself (up 
    and quick updates refresh the screen but don't change the saved prediction, so the history grades
    what you saw when you planned the day. A scan made after the close (or at the weekend) is saved
    for the next trading day as a stand-in, and the first scan on that day replaces it.
-2. **Grade:** after 4:15 PM ET on that day, the prediction is compared with SPY's actual
-   close-to-close move. The move is measured against the move the VIX expected, so a 1% drop on
+2. **Grade:** after 4:15 PM ET, the prediction is compared with SPY's actual move for the way you
+   trade (gear → **What I trade**):
+   - **0DTE** – from that day's open to its close (an overnight gap doesn't count);
+   - **1–2 DTE** (the default) – from the previous close to that day's close;
+   - **Weekly (3–7 DTE)** – from the previous close to the close 5 trading days later, so the grade
+     arrives a week later, using a 5-day expected move.
+
+   Each prediction remembers the setting it was made with, so changing it only affects new ones. The move is measured against the move the VIX expected, so a 1% drop on
    a calm day counts for more than on a wild day: one expected move = 40 points, 2.5 = 100.
 3. **Learn:** each category has a separate **bearish** and **bullish** multiplier. If war news
    scored -60 and SPY fell much harder than predicted, the geopolitics bearish multiplier goes up,
@@ -97,9 +104,16 @@ A local model can't browse the web, so the app gathers the headlines itself (up 
    the same way as the news categories, so if momentum readings keep calling the day right they
    count for more. Days scanned before this update have no breakdown saved, so chart-part learning
    starts with new predictions.
+5. **The chart mix:** the technical part of the day score blends the 1 Day, 1 Week and 120 Sessions
+   technical scores. Each trading style starts from its own mix (1 Day / 1 Week / 120 Sessions):
+   0DTE 50/20/30, 1–2 DTE 40/30/30, weekly 20/50/30. After each graded prediction, weight moves
+   toward the charts that pointed the right way (each chart keeps between 5% and 90%). Each style
+   learns its own mix from the predictions graded its way. Score History's learned-weights card
+   shows all three mixes and marks the one in use.
 
-**What Actual, Error and Call mean:** Actual is SPY's move that one trading day, from the previous
-close to that day's 4:00 PM close, in VIX-expected moves (one expected move = 40 points). Error is
+**What Actual, Error and Call mean:** Actual is SPY's move over the prediction's grading window
+(see "What I trade" above; for 1–2 DTE, from the previous close to that day's 4:00 PM close), in
+VIX-expected moves (one expected move = 40 points). Error is
 Actual minus the predicted overall day score. Call is right if SPY closed the way a bullish or
 bearish prediction said, or, for a Neutral prediction (-19..+19), if the day stayed quiet (Actual
 also within -19..+19).

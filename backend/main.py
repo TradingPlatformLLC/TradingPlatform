@@ -160,15 +160,23 @@ def build_dashboard() -> dict:
     tech["score_raw"] = tech["score"]
     tech["score"] = scoring.tech_breakdown(tech["components"], tmult)["score"]
     tech["label"] = label_for(tech["score"])
-    overall = scoring.overall_score(news, tech["score"], blend["news"], blend["technicals"])
-    align = scoring.alignment(news, tech["score"])
+    # The day score's technical part: the learned mix of the three charts (what a scan saves and grades).
+    frame_scores = {s: f["score"] for s, f in (tech.get("frames") or {}).items() if f}
+    scores = learning.chart_scores(tech["components"], tech["score_raw"], model, frame_scores)
+    mix = learning.mix_weights(model, scores)
+    mix_score = learning.mixed_tech(scores, model)
+    overall = scoring.overall_score(news, mix_score, blend["news"], blend["technicals"])
+    align = scoring.alignment(news, mix_score)
     stale = bool(brief) and brief["generated_at"][:10] != today.isoformat()
     expected_move = tech.get("expected_move")
 
-    # The dashboard's time-period toggle: the same day score and options posture built from the 1 Day,
-    # 1 Week or 120 Sessions technical score. 120 Sessions (with its learned weights) is the default and
-    # the one saved as the day's prediction; 1 Day and 1 Week use plain weights.
-    views = {}
+    # The dashboard's time-period toggle: the same day score and options posture built from one chart's
+    # technical score instead of the learned mix (the default, and the one saved as the day's prediction).
+    views = {"mix": {"technical_score": mix_score, "technical_label": label_for(mix_score),
+                     "trend": " · ".join(f"{learning.SPAN_NAMES[s]} {scores[s]:+.0f} × {w * 100:.0f}%" for s, w in mix.items()),
+                     "mix": {s: round(w, 4) for s, w in mix.items()}, "chart_scores": scores,
+                     "overall": {"score": overall, "label": scoring.label_for(overall), "alignment": align},
+                     "bias": scoring.trade_bias(overall, align, expected_move, high_impact_today)}}
     for span in ("1d", "5d", "120"):
         f = tech if span == "120" else (tech.get("frames") or {}).get(span)
         if not f:
@@ -189,7 +197,9 @@ def build_dashboard() -> dict:
             "score": overall,
             "label": scoring.label_for(overall),
             "news_score": news,
-            "technical_score": tech["score"],
+            "technical_score": mix_score,
+            "chart_mix": {s: round(w, 4) for s, w in mix.items()},
+            "trade_style": learning.trade_style(),
             "weights": {"news": blend["news"], "technicals": blend["technicals"]},
             "learning_updates": model.get("updates", 0),
             "alignment": align,
@@ -485,7 +495,7 @@ async def ask(body: dict):
         hist = None
     messages = [m for m in messages if isinstance(m, dict)]
     asked = " ".join(str(m.get("content", "")) for m in messages[-6:] if m.get("role") == "user")
-    chart = body.get("chart") if body.get("chart") in chat.CHARTS else None
+    chart = body.get("chart") if body.get("chart") in chat.DASH_VIEWS else None
     convo = chat.build_messages(chat.snapshot(dash, hist, page, asked, chart), messages)
 
     async def events():

@@ -47,8 +47,12 @@ HOW_SCORES_WORK = f"""HOW THE APP'S NUMBERS ARE MADE (use this to explain; never
    charts the moving averages, RSI and MACD are per bar (e.g. SMA200 = 200 five-minute bars), the
    short-term return is the last hour (1 Day) or last day (1 Week) judged against a normal move of that
    length, the prior range is the prior day (1 Day) or prior week (1 Week), and "near the high/low" uses
-   the session (1 Day) or 5-day (1 Week) range. VIX is the same on all three. Only the daily (120 Sessions)
-   score feeds the overall day score and the learning; the 1 Day and 1 Week scores use plain weights.
+   the session (1 Day) or 5-day (1 Week) range. VIX is the same on all three. The per-part learned
+   multipliers apply to the daily (120 Sessions) score only; the 1 Day and 1 Week scores use plain weights.
+   The technical score used in the overall day score is the LEARNED CHART MIX: a weighted blend of the
+   1 Day, 1 Week and 120 Sessions scores (e.g. 1 Day 40% + 1 Week 30% + 120 Sessions 30%). The trader picks
+   what they trade in Settings ("What I trade": 0DTE, 1-2 DTE or weekly 3-7 DTE); each choice has its own
+   learned mix, starting from 0DTE 50/20/30, 1-2 DTE 40/30/30, weekly 20/50/30 (1 Day/1 Week/120 Sessions).
 
 4. Overall day score = (news x news weight + technicals x technical weight) / total weight, using the
    learned blend. If news and technicals point opposite ways (both at least 15 points), the result is
@@ -58,11 +62,13 @@ HOW_SCORES_WORK = f"""HOW THE APP'S NUMBERS ARE MADE (use this to explain; never
    is the day score's size, cut to 60% unless confirmed. Labels: 60+ Strong Bullish, 20..59 Bullish, -19..19 Neutral,
    -59..-20 Bearish, -60 or lower Strong Bearish.
 
-5. Learning: after each trading day's close, the prediction is graded against SPY's real close-to-close
-   move, measured in VIX-expected moves (1 expected move = 40 points, 2.5 = 100). Each news category and
+5. Learning: each prediction is graded against SPY's real move for the trading style it was made with:
+   0DTE = that day's open to its close; 1-2 DTE = previous close to that day's close; weekly = previous
+   close to the close 5 trading days later (graded only then). The move is measured in VIX-expected moves
+   (1 expected move = 40 points, 2.5 = 100; for weekly the expected move is the daily one x sqrt(5)). Each news category and
    each chart part has separate bullish and bearish multipliers (x0.3..x3, start x1) nudged a little each
    day toward what would have predicted better; the news-vs-technicals blend shifts toward whichever side
-   pointed the right way. Multipliers drift slowly back to x1 without new evidence.
+   pointed the right way, and the chart mix shifts toward whichever chart pointed the right way. Multipliers drift slowly back to x1 without new evidence.
 
 6. Quick updates (no AI) refresh SPY prices, the calendar and new headlines between full scans. New
    headlines since the last scan are NOT yet reflected in the category scores until the next full scan.
@@ -106,8 +112,14 @@ def _prediction_detail(p: dict, names: dict) -> list[str]:
            f"{_signed(p['overall'])} {p.get('label', '')}; news {_signed(p['news_score'])}, technicals "
            f"{_signed(p['tech_score'])}" + (f" ({_signed(p['tech_raw'])} before learned weights)"
                                              if p.get("tech_raw") is not None else "")
-           + (f"; SPY at scan {p['spy_at_scan']}" if p.get("spy_at_scan") else "")]
-    out.append("Result: " + (f"SPY closed {oc['close']} ({oc['return_pct']:+.2f}%), actual score "
+           + (f"; SPY at scan {p['spy_at_scan']}" if p.get("spy_at_scan") else "")
+           + (f"; technical score used (learned chart mix {_mix_text(p['chart_mix'])}) {_signed(p['tech_mix_score'])}"
+              if p.get("tech_mix_score") is not None and p.get("chart_mix") else "")
+           + (f"; graded as {HORIZON_TEXT.get(p['horizon'], p['horizon'])}" if p.get("horizon") else "")]
+    start = "open" if (oc or {}).get("horizon") == "0dte" else "start"
+    out.append("Result: " + (f"SPY went from {start} {oc.get('prev_close', '?')} to {oc['close']} ({oc['return_pct']:+.2f}%"
+                             + (f" over 5 trading days to {oc.get('end_date')}" if (oc.get("days") or 1) > 1 else "")
+                             + "), actual score "
                              f"{_signed(oc['actual_score'])} ({oc['actual_label']}), error {_signed(oc['error'])}, "
                              f"{'right call' if oc['direction_hit'] else 'wrong call'}" if oc else "not graded yet"))
     for c in p.get("tech_components") or []:
@@ -130,6 +142,16 @@ def _prediction_detail(p: dict, names: dict) -> list[str]:
 
 
 CHARTS = {"1d": "1 Day (5-minute bars)", "5d": "1 Week (15-minute bars)", "120": "120 Sessions (daily bars)"}
+# The dashboard's time-period toggle: the learned mix of the three charts (default), or one chart alone.
+DASH_VIEWS = {"mix": "Learned mix (all three charts)", **CHARTS}
+HORIZON_TEXT = {"0dte": "0DTE (that day's open-to-close move)", "1-2dte": "1-2 DTE (close-to-close move)",
+                "weekly": "weekly 3-7 DTE (move over 5 trading days)"}
+_SHORT = {"1d": "1 Day", "5d": "1 Week", "120": "120 Sessions"}
+
+
+def _mix_text(mix: dict, scores: dict | None = None) -> str:
+    return " + ".join(f"{_SHORT[s]}" + (f" {_signed(scores[s])}" if scores and s in scores else "")
+                      + f" x {mix[s] * 100:.0f}%" for s in ("1d", "5d", "120") if s in mix)
 
 
 def snapshot(dash: dict, history: dict | None, page: str, asked: str = "", chart: str | None = None) -> str:
@@ -140,13 +162,21 @@ def snapshot(dash: dict, history: dict | None, page: str, asked: str = "", chart
            f"{PAGES.get(page, 'Dashboard')} page"
            + (f", with the {CHARTS[chart]} chart and its technical breakdown showing" if page == "spy" and chart in CHARTS else "")
            + (f", with the time-period toggle on {CHARTS[chart]}, so the day score, SPY technicals tile and "
-              f"options posture on screen use that chart's technical score" if page == "dashboard" and chart in CHARTS else "")
+              f"options posture on screen use only that chart's technical score" if page == "dashboard" and chart in CHARTS else "")
+           + (", with the time-period toggle on the learned chart mix" if page == "dashboard" and chart not in CHARTS else "")
            + "." + (" DEMO MODE: all data is sample data." if dash.get("demo_mode") else "")
            + (" Questions about a chart part mean that chart's breakdown unless they say otherwise."
               if page == "spy" and chart in CHARTS else "")]
 
     views = dash.get("views") or {}
-    sel = chart if page == "dashboard" and chart in CHARTS and views.get(chart) else "120"
+    sel = chart if page == "dashboard" and chart in CHARTS and views.get(chart) else "mix"
+    style = o.get("trade_style")
+    mixv = views.get("mix") or {}
+    mix_name = "learned chart mix"
+    mix_line = (f"Technical score {_signed(o['technical_score'])} = learned chart mix for "
+                f"{HORIZON_TEXT.get(style, style or 'the chosen trading style')}: "
+                f"{_mix_text(o.get('chart_mix') or {}, mixv.get('chart_scores'))}."
+                if o.get("chart_mix") else "")
 
     def day_block(title: str, v_score, v_label, tech_score, align, bias, tech_name: str) -> str:
         damp = (" Because news and technicals clearly point opposite ways, the blend was multiplied by 0.75."
@@ -161,22 +191,24 @@ def snapshot(dash: dict, history: dict | None, page: str, asked: str = "", chart
                      + " ".join(bias.get("cautions") or []))
         return text
 
-    if sel != "120":
+    if sel != "mix":
         v = views[sel]
         out.append(day_block(f"Overall day score ON SCREEN ({CHARTS[sel]} time period)", v["overall"]["score"],
                              v["overall"]["label"], v["technical_score"], v["overall"]["alignment"], v["bias"],
-                             f"{CHARTS[sel]} (plain weights)"))
+                             "120 Sessions (learned weights)" if sel == "120" else f"{CHARTS[sel]} (plain weights)"))
         out.append("When the trader asks about the day score, technicals tile or options posture, answer for this "
                    f"ON SCREEN {CHARTS[sel]} version and explain it with the {CHARTS[sel]} technical breakdown below. "
-                   "Only mention the 120 Sessions version if asked or to note that it is the one Score History saves.")
-        out.append(day_block("120 Sessions version (NOT on screen; the one saved to Score History and graded)",
-                             o["score"], o["label"], o["technical_score"], o["alignment"], dash.get("bias"),
-                             "120 Sessions (learned weights)"))
+                   "Only mention the learned-mix version if asked or to note that it is the one Score History saves.")
+        out.append(day_block("Learned-mix version (NOT on screen; the one saved to Score History and graded)",
+                             o["score"], o["label"], o["technical_score"], o["alignment"], dash.get("bias"), mix_name))
+        if mix_line:
+            out.append(mix_line)
     else:
-        out.append(day_block("Overall day score" + (" ON SCREEN (120 Sessions time period)" if page == "dashboard" else ""),
-                             o["score"], o["label"], o["technical_score"], o["alignment"], dash.get("bias"),
-                             "120 Sessions (daily bars, learned weights)"))
-    others = [s for s, v in views.items() if v and s not in (sel, "120")]
+        out.append(day_block("Overall day score" + (" ON SCREEN (learned chart mix)" if page == "dashboard" else ""),
+                             o["score"], o["label"], o["technical_score"], o["alignment"], dash.get("bias"), mix_name))
+        if mix_line:
+            out.append(mix_line + " This is the version Score History saves and grades.")
+    others = [s for s, v in views.items() if v and s in CHARTS and s != sel]
     if others:
         out.append("Other time periods on the dashboard toggle (not on screen): "
                    + "; ".join(f"{CHARTS[s]}: technicals {_signed(views[s]['technical_score'])} -> day score "
