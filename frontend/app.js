@@ -17,7 +17,38 @@ function md(text) { // tiny, safe markdown: escape first, then **bold** and para
   return esc(text).split(/\n{2,}/).map((p) =>
     `<p>${p.replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>").replace(/\n/g, "<br>")}</p>`).join("");
 }
-const list = (el, items) => { el.innerHTML = (items || []).map((i) => `<li>${esc(i)}</li>`).join("") || "<li class='muted'>—</li>"; };
+const list = (el, items, day) => { el.innerHTML = (items || []).map((i) => `<li>${esc(localizeEt(i, day))}</li>`).join("") || "<li class='muted'>—</li>"; };
+
+/* ---------------- time zone (gear menu) ----------------
+   Every time on screen goes through these helpers, so changing the time zone or clock in Settings
+   updates all of them. Market times written as "8:30 AM ET" (event times, AI text) are converted too. */
+const prefs = { timezone: "America/Chicago", clock: "12h" };  // replaced by saved settings at start-up
+const MARKET_TZ = "America/New_York";
+function tzOffsetMs(ms, tz) {  // how far `tz`'s wall clock is ahead of UTC at instant `ms`
+  const p = Object.fromEntries(new Intl.DateTimeFormat("en-US", { timeZone: tz, hourCycle: "h23", year: "numeric",
+    month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit" })
+    .formatToParts(new Date(ms)).map((x) => [x.type, x.value]));
+  return Date.UTC(+p.year, +p.month - 1, +p.day, +p.hour % 24, +p.minute, +p.second) - Math.floor(ms / 1000) * 1000;
+}
+const timeOpts = () => ({ timeZone: prefs.timezone, hour: "numeric", minute: "2-digit", hour12: prefs.clock === "12h" });
+const tzAbbr = (when = Date.now()) => new Intl.DateTimeFormat("en-US", { timeZone: prefs.timezone, timeZoneName: "short" })
+  .formatToParts(new Date(when)).find((x) => x.type === "timeZoneName")?.value || "";
+const fmtTime = (when, withZone = false) => new Date(when).toLocaleTimeString("en-US", timeOpts()) + (withZone ? ` ${tzAbbr(when)}` : "");
+const fmtDateTime = (when) => new Date(when).toLocaleString("en-US", { ...timeOpts(), month: "numeric", day: "numeric", year: "numeric" }) + ` ${tzAbbr(when)}`;
+const dayIn = (tz, when = Date.now()) => new Intl.DateTimeFormat("en-CA", { timeZone: tz }).format(new Date(when));  // YYYY-MM-DD
+function etToMs(dayIso, h, m) {  // a New York wall-clock time on a given day -> instant
+  const [y, mo, d] = dayIso.split("-").map(Number);
+  const guess = Date.UTC(y, mo - 1, d, h, m);
+  return guess - tzOffsetMs(guess, MARKET_TZ);
+}
+function localizeEt(text, dayIso) {  // "8:30 AM ET" -> "7:30 AM CST" (or whatever zone is chosen)
+  if (!text) return text ?? "";
+  if (prefs.timezone === MARKET_TZ && prefs.clock === "12h") return text;
+  return String(text).replace(/\b(\d{1,2}):(\d{2})\s*([AP])\.?M\.?\s*(?:ET|EST|EDT)\b/gi, (_, h, m, ap) => {
+    const hh = (+h % 12) + (ap.toUpperCase() === "P" ? 12 : 0);
+    return fmtTime(etToMs(dayIso || dayIn(MARKET_TZ), hh, +m), true);
+  });
+}
 async function api(path, opts) {
   const r = await fetch(path, opts);
   if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || r.statusText);
@@ -58,7 +89,7 @@ function setScore(el, s) {
 
 function renderDashboard(d) {
   const o = d.overall, t = d.technicals, b = d.bias;
-  $("asOf").textContent = `As of ${new Date(d.as_of).toLocaleString()} · ${d.market_open_today ? "Market open today" : "Market closed today"} · AI: ${d.model}`;
+  $("asOf").textContent = `As of ${fmtDateTime(d.as_of)} · ${d.market_open_today ? "Market open today" : "Market closed today"} · AI: ${d.model}`;
   $("modeBadge").hidden = !d.demo_mode;
 
   setScore($("overallScore"), o.score);
@@ -74,7 +105,7 @@ function renderDashboard(d) {
   setScore($("newsScore"), o.news_score);
   $("newsLabel").textContent = labelFor(o.news_score);
   $("briefAge").textContent = d.brief
-    ? `Scanned ${new Date(d.brief.generated_at).toLocaleString()}${d.brief_stale ? " · STALE – run a new scan" : ""}`
+    ? `Scanned ${fmtDateTime(d.brief.generated_at)}${d.brief_stale ? " · STALE – run a new scan" : ""}`
     : "No scan yet – click “Run morning scan”";
   setScore($("techScore"), o.technical_score);
   $("techLabel").textContent = `${t.label} · ${t.trend}`;
@@ -95,10 +126,11 @@ function renderDashboard(d) {
   $("biasDisclaimer").textContent = b.disclaimer;
 
   const br = d.brief;
-  $("summary").innerHTML = br ? md(br.summary) : "<p class='muted'>Run the morning scan to collect today's news and have your local Ollama model score it and write a briefing.</p>";
-  list($("takeaways"), br?.key_takeaways);
-  list($("watchToday"), br?.watch_today);
-  list($("risks"), br?.risks);
+  const brDay = br ? dayIn(MARKET_TZ, br.generated_at) : null;
+  $("summary").innerHTML = br ? md(localizeEt(br.summary, brDay)) : "<p class='muted'>Run the morning scan to collect today's news and have your local Ollama model score it and write a briefing.</p>";
+  list($("takeaways"), br?.key_takeaways, brDay);
+  list($("watchToday"), br?.watch_today, brDay);
+  list($("risks"), br?.risks, brDay);
 
   renderEvents($("eventsToday"), d.events_today, false, "No scheduled events today.");
   renderEvents($("upcoming"), d.upcoming_high_impact, true, "Nothing high-impact in the next 14 days (refresh the calendar).");
@@ -107,10 +139,10 @@ function renderDashboard(d) {
 }
 
 /* ---------------- quick update / news since the scan ---------------- */
-const clock = (iso) => new Date(iso).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+const clock = (iso) => fmtTime(iso);
 const ago = (iso) => {
   const m = Math.round((Date.now() - new Date(iso)) / 60000);
-  return m < 1 ? "just now" : m < 60 ? `${m} min ago` : m < 1440 ? `${Math.floor(m / 60)} h ${m % 60} min ago` : new Date(iso).toLocaleString();
+  return m < 1 ? "just now" : m < 60 ? `${m} min ago` : m < 1440 ? `${Math.floor(m / 60)} h ${m % 60} min ago` : fmtDateTime(iso);
 };
 
 function renderNewsWatch(d) {
@@ -178,13 +210,16 @@ $("quickBtn").onclick = quickUpdate;
 
 function renderEvents(el, events, withDate, empty) {
   el.innerHTML = (events || []).map((e) => `
-    <li class="clickable" ${evAttr(e)}><span class="when">${withDate ? esc(shortDate(e.date)) + "<br>" : ""}${esc(e.time_et || "")}</span>
+    <li class="clickable" ${evAttr(e)}><span class="when">${withDate ? esc(shortDate(e.date)) + "<br>" : ""}${esc(evTime(e))}</span>
       <span class="imp ${esc(e.importance)}">${esc(e.importance)}</span>
-      <span>${esc(e.title)}${e.notes ? `<div class="muted small">${esc(e.notes)}</div>` : ""}</span></li>`).join("")
+      <span>${esc(evText(e, e.title))}${e.notes ? `<div class="muted small">${esc(evText(e, e.notes))}</div>` : ""}</span></li>`).join("")
     || `<li class="muted">${esc(empty)}</li>`;
 }
+const evTime = (e) => localizeEt(e.time_et || "", e.date);
+const evText = (e, text) => localizeEt(text || "", e.date);
 const shortDate = (iso) => new Date(iso + "T12:00:00").toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" });
 
+const briefText = (t) => localizeEt(t || "", state.dash?.brief ? dayIn(MARKET_TZ, state.dash.brief.generated_at) : null);
 const newCount = (key) => state.dash?.news_watch?.categories?.[key]?.count || 0;
 
 function renderCategories(cats) {
@@ -198,7 +233,7 @@ function renderCategories(cats) {
       <div class="div-bar" title="${signed(c.score)} on a -100..+100 scale"><div class="mid"></div>
         <div class="fill ${c.score >= 0 ? "pos" : "neg"}" style="width:${w}%"></div></div>
       <div class="cat-meta"><span>${labelFor(c.score)}</span><span>Confidence ${Math.round(c.confidence * 100)}%</span></div>
-      <div class="cat-headline">${esc(c.headline)}</div></div>`;
+      <div class="cat-headline">${esc(briefText(c.headline))}</div></div>`;
   }).join("");
   el.querySelectorAll(".cat").forEach((card, i) => {
     card.setAttribute("role", "button");
@@ -214,10 +249,10 @@ function openCategory(c, anchor) {
   $("modalBody").innerHTML = `
     <div class="meta"><span>${esc(labelFor(c.score))}</span><span>· Confidence ${Math.round(c.confidence * 100)}%</span></div>
     <h3 id="modalTitle">${esc(c.name)} <span class="${tone(c.score)}-text">${signed(c.score)}</span></h3>
-    <div class="numbers">${esc(c.headline)}</div>
+    <div class="numbers">${esc(briefText(c.headline))}</div>
     <h4>Why this score</h4>
-    <p>${esc(c.rationale || "")}</p>
-    ${c.key_events?.length ? `<h4>Key developments</h4><ul>${c.key_events.map((k) => `<li>${esc(k)}</li>`).join("")}</ul>` : ""}
+    <p>${esc(briefText(c.rationale))}</p>
+    ${c.key_events?.length ? `<h4>Key developments</h4><ul>${c.key_events.map((k) => `<li>${esc(briefText(k))}</li>`).join("")}</ul>` : ""}
     <h4>Sources</h4>
     ${srcs ? `<div class="links">${srcs}</div>` : `<p class="muted small">No source links for this category${state.dash?.brief?.demo ? " in demo data" : ""}.</p>`}
     ${newHeadlinesHtml(c.key)}`;
@@ -366,7 +401,9 @@ async function renderPriceChart(refetch) {
   }
   if (span !== chartSpan) return;  // the user switched while this loaded
   const rows = d.rows;
-  $("chartTitle").textContent = span === "1d" ? `SPY intraday · ${d.title || ""} · 1-min` : `SPY last 5 sessions · ${d.title || ""} · 5-min`;
+  const zone = rows.length ? tzAbbr(rows[rows.length - 1].t) : tzAbbr();
+  $("chartTitle").textContent = span === "1d" ? `SPY intraday · ${d.title || ""} · 1-min · times in ${zone}`
+    : `SPY last 5 sessions · ${d.title || ""} · 5-min · times in ${zone}`;
   if (!rows.length) {
     legend([]);
     $("priceChart").innerHTML = "<div class='muted small' style='padding:40px 0'>No intraday data available right now. It comes from Yahoo Finance 1-minute bars; try a Quick update.</div>";
@@ -383,11 +420,12 @@ async function renderPriceChart(refetch) {
   legend(series, `<span><i style="background:none;height:0;border-top:1px dashed #999"></i>${refName}</span>${ext}`);
   let xTicks, separators = [];
   if (span === "1d") {
-    xTicks = (rs) => rs.map((r, i) => ({ i, r })).filter(({ r }) => /:00 /.test(r.label) &&
-      ($("priceChart").clientWidth < 700
-        ? ["4:00 AM", "8:00 AM", "12:00 PM", "4:00 PM", "8:00 PM"]
-        : ["4:00 AM", "6:00 AM", "8:00 AM", "10:00 AM", "12:00 PM", "2:00 PM", "4:00 PM", "6:00 PM", "8:00 PM"]).includes(r.label))
-      .map(({ i, r }) => ({ i, text: r.label.replace(":00", "") }));
+    // Tick marks on whole hours of the chosen time zone: every 2 hours, every 4 on narrow screens.
+    const step = $("priceChart").clientWidth < 700 ? 4 : 2;
+    const off = rows.length ? tzOffsetMs(Date.parse(rows[0].t), prefs.timezone) : 0;
+    xTicks = (rs) => rs.map((r, i) => ({ i, r, min: Math.floor((Date.parse(r.t) + off) / 60000) % 1440 }))
+      .filter(({ min }) => min % 60 === 0 && (min / 60) % step === 0)
+      .map(({ i, r }) => ({ i, text: prefs.clock === "12h" ? fmtTime(r.t).replace(":00", "") : fmtTime(r.t) }));
   } else {
     rows.forEach((r, i) => { if (i && r.day !== rows[i - 1].day) separators.push(i); });
     // VWAP restarts each day: break its line at day boundaries instead of drawing a jump.
@@ -399,7 +437,8 @@ async function renderPriceChart(refetch) {
     });
   }
   lineChart($("priceChart"), d.rows, series, {
-    xTicks, separators, tipTitle: (r) => r.label + (r.ext ? " (extended hours)" : ""),
+    xTicks, separators,
+    tipTitle: (r) => (span === "1d" ? fmtTime(r.t, true) : `${r.day} ${fmtTime(r.t, true)}`) + (r.ext ? " (extended hours)" : ""),
     hlines: [{ value: d.prev_close, color: "#999", label: refName }],
     shade: span === "1d" ? (r) => r.ext : null,
   });
@@ -461,13 +500,13 @@ function renderCalendar() {
   $("calMonth").textContent = first.toLocaleDateString(undefined, { month: "long", year: "numeric" });
   $("calUpdated").textContent = c.demo_mode ? "Sample events (demo mode)"
     : c.refresh.running ? "Fetching earnings dates and economic releases…"
-    : c.updated_at ? `Earnings & economic releases updated ${new Date(c.updated_at).toLocaleString()}` : "Earnings & economic releases not fetched yet – click Refresh";
+    : c.updated_at ? `Earnings & economic releases updated ${fmtDateTime(c.updated_at)}` : "Earnings & economic releases not fetched yet – click Refresh";
   $("calRefresh").disabled = c.demo_mode || c.refresh.running;
   if (c.refresh.error) showError(`Calendar refresh failed: ${c.refresh.error}`);
 
   const byDate = {};
   c.events.forEach((e) => (byDate[e.date] = byDate[e.date] || []).push(e));
-  const todayIso = isoLocal(new Date());
+  const todayIso = dayIn(prefs.timezone);
   const start = new Date(first); start.setDate(1 - first.getDay());
   let html = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].map((d) => `<div class="cal-dow">${d}</div>`).join("");
   for (let i = 0; i < 42; i++) {
@@ -477,7 +516,7 @@ function renderCalendar() {
     const shown = evs.length > 4 ? evs.slice(0, 3) : evs;
     html += `<div class="cal-cell ${d.getMonth() !== first.getMonth() ? "other" : ""} ${iso === todayIso ? "today" : ""} ${closed ? "closed" : ""}" data-date="${iso}" title="Click for this day's events">
       <div class="cal-day">${d.getDate()}</div>
-      ${shown.map((e) => `<div class="cal-ev ${e.category === "holiday" ? "holiday" : esc(e.importance)}" ${evAttr(e)} title="${esc(`${e.time_et ? e.time_et + " – " : ""}${e.title} (click for details)`)}">${esc(e.title)}</div>`).join("")}
+      ${shown.map((e) => `<div class="cal-ev ${e.category === "holiday" ? "holiday" : esc(e.importance)}" ${evAttr(e)} title="${esc(`${e.time_et ? evTime(e) + " – " : ""}${evText(e, e.title)} (click for details)`)}">${esc(evText(e, e.title))}</div>`).join("")}
       ${evs.length > shown.length ? `<div class="cal-more">+${evs.length - shown.length} more</div>` : ""}
     </div>`;
   }
@@ -485,7 +524,7 @@ function renderCalendar() {
 
   const monthEvents = c.events.filter((e) => e.date.startsWith(iso(first).slice(0, 7)));
   $("calList").innerHTML = `<tr><th>Date</th><th>Time (ET)</th><th>Event</th><th>Impact</th><th>Notes</th></tr>` +
-    (monthEvents.map((e) => `<tr class="clickable" ${evAttr(e)}><td>${esc(shortDate(e.date))}</td><td>${esc(e.time_et || "")}</td><td>${esc(e.title)}</td>
+    (monthEvents.map((e) => `<tr class="clickable" ${evAttr(e)}><td>${esc(shortDate(e.date))}</td><td>${esc(evTime(e))}</td><td>${esc(evText(e, e.title))}</td>
       <td><span class="imp ${esc(e.importance)}">${esc(e.importance)}</span></td><td class="muted">${esc(e.notes || "")}</td></tr>`).join("")
      || `<tr><td colspan="5" class="muted">No events this month.</td></tr>`);
 }
@@ -532,15 +571,15 @@ function relatedNews(e) {
 }
 
 function openEvent(e, anchor) {
-  const numbers = e.notes ? `<div class="numbers">${esc(e.notes)}</div>` : "";
+  const numbers = e.notes ? `<div class="numbers">${esc(evText(e, e.notes))}</div>` : "";
   $("modalBody").innerHTML = `
     <div class="meta"><span class="imp ${esc(e.importance)}">${esc(IMPORTANCE_TEXT[e.importance] || e.importance)}</span>
       <span>${esc(new Date(e.date + "T12:00:00").toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric", year: "numeric" }))}</span>
-      ${e.time_et ? `<span>· ${esc(e.time_et)}</span>` : ""}</div>
-    <h3 id="modalTitle">${esc(e.title)}</h3>
+      ${e.time_et ? `<span>· ${esc(evTime(e))}</span>` : ""}</div>
+    <h3 id="modalTitle">${esc(evText(e, e.title))}</h3>
     ${numbers}
     <h4>What it is and why it matters for SPY</h4>
-    <p>${esc(e.about || "")}</p>
+    <p>${esc(evText(e, e.about))}</p>
     ${relatedNews(e)}
     <h4>Links</h4>
     <div class="links">${(e.links || []).map((l) =>
@@ -553,7 +592,7 @@ function openDay(isoDate, anchor) {
   const nice = new Date(isoDate + "T12:00:00").toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric", year: "numeric" });
   $("modalBody").innerHTML = `<h3 id="modalTitle">${esc(nice)}</h3>` + (evs.length
     ? `<ul class="day-list">${evs.map((e) => `<li ${evAttr(e)}><span class="imp ${esc(e.importance)}">${esc(e.importance)}</span>
-        ${e.time_et ? `<span class="muted small">${esc(e.time_et)}</span> ` : ""}${esc(e.title)}</li>`).join("")}</ul>
+        ${e.time_et ? `<span class="muted small">${esc(evTime(e))}</span> ` : ""}${esc(evText(e, e.title))}</li>`).join("")}</ul>
        <div class="muted small">Click an event for details and links.</div>`
     : `<p class="muted">No scheduled market events on this day.</p>`);
   showModal(anchor);
@@ -755,7 +794,9 @@ $("learnReset").onclick = async () => {
 /* ---------------- scan ---------------- */
 function showError(msg) { $("errorBanner").textContent = msg; $("errorBanner").hidden = false; }
 
+let lastScanState = null;
 function renderScan(s) {
+  lastScanState = s;
   const bar = $("scanBar");
   $("scanBtn").disabled = s.running;
   $("scanBtn").textContent = s.running ? "Scanning…" : "Run morning scan";
@@ -768,7 +809,7 @@ function renderScan(s) {
     const who = s.trigger === "start-up" ? "Start-up full scan · " : s.trigger === "auto" ? "Scheduled full scan · " : "Full scan · ";
     $("scanMsg").textContent = `${who}${s.message}${s.total ? ` (${s.step}/${s.total})` : ""}`;
   } else if (s.status === "done") {
-    const at = s.finished_at ? new Date(s.finished_at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) : "";
+    const at = s.finished_at ? fmtTime(s.finished_at) : "";
     const took = s.started_at && s.finished_at ? Math.round((new Date(s.finished_at) - new Date(s.started_at)) / 1000) : null;
     const dur = took == null ? "" : took >= 60 ? ` in ${Math.floor(took / 60)} min ${took % 60} s` : ` in ${took} s`;
     $("scanFill").style.width = "100%";
@@ -813,6 +854,94 @@ $("scanBtn").onclick = async () => {
   } catch (e) { showError(e.message); }
 };
 
+/* ---------------- settings (gear menu) ---------------- */
+let settingsData = null;
+async function loadSettings() {
+  try {
+    settingsData = await api("/api/settings");
+    Object.assign(prefs, { timezone: settingsData.timezone, clock: settingsData.clock });
+  } catch { /* keep the defaults */ }
+}
+
+function settingsHtml() {
+  const s = settingsData;
+  if (!s) return `<h3 id="modalTitle">Settings</h3><p class="muted">Settings couldn't be loaded. Is the program still running?</p>`;
+  const opt = (v, label, cur) => `<option value="${esc(v)}" ${String(v) === String(cur) ? "selected" : ""}>${esc(label)}</option>`;
+  const marketNow = new Date().toLocaleTimeString("en-US", { timeZone: MARKET_TZ, hour: "numeric", minute: "2-digit", hour12: prefs.clock === "12h" });
+  return `
+    <div class="meta"><span>Saved on this computer · kept every time you open the app</span></div>
+    <h3 id="modalTitle">Settings</h3>
+    <div class="set-group">
+      <h4>Time</h4>
+      <label class="set-row"><span>Time zone</span>
+        <select data-set="timezone">${Object.entries(s.timezones).map(([v, l]) => opt(v, l, s.timezone)).join("")}</select></label>
+      <label class="set-row"><span>Clock</span>
+        <select data-set="clock">${opt("12h", "12-hour (2:30 PM)", s.clock)}${opt("24h", "24-hour (14:30)", s.clock)}</select></label>
+      <div class="muted small">Now: <strong>${esc(fmtTime(Date.now(), true))}</strong> · Market (New York): ${esc(marketNow)} ET.
+        All times in the app – events, charts, scans, the AI briefing – are shown in this zone.</div>
+    </div>
+    <div class="set-group">
+      <h4>Scans</h4>
+      <label class="set-row"><span>Full scan when the program starts<small>Skipped if one ran in the last hour</small></span>
+        <input type="checkbox" data-set="scan_on_start" ${s.scan_on_start ? "checked" : ""}></label>
+      <label class="set-row"><span>Scheduled full scan on trading days</span>
+        <input type="checkbox" data-set="auto_scan_enabled" ${s.auto_scan_enabled ? "checked" : ""}></label>
+      <label class="set-row"><span>Scheduled scan time (${esc(tzAbbr())})</span>
+        <input type="time" data-set="auto_scan_time_local" value="${esc(s.auto_scan_time_local)}" ${s.auto_scan_enabled ? "" : "disabled"}></label>
+      <label class="set-row"><span>Quick update (no AI)<small>SPY prices, calendar and new headlines</small></span>
+        <select data-set="quick_update_minutes">${s.quick_choices.map((n) => opt(n, n ? `Every ${n} min` : "Off", s.quick_update_minutes)).join("")}</select></label>
+    </div>
+    <div class="set-group">
+      <h4>AI</h4>
+      <label class="set-row"><span>Thinking mode<small>More careful scoring, slower full scans</small></span>
+        <input type="checkbox" data-set="ai_thinking" ${s.ai_thinking ? "checked" : ""}></label>
+    </div>
+    <div class="set-status muted small" id="setStatus" aria-live="polite">Changes save automatically.</div>`;
+}
+
+function openSettings(anchor) {
+  $("modalBody").innerHTML = settingsHtml();
+  showModal(anchor);
+}
+
+function rerenderTimes() {  // after a time zone / clock change, redraw everything that shows a time
+  if (state.dash) renderDashboard(state.dash);
+  const tab = document.querySelector(".tab.active").dataset.tab;
+  if (tab === "spy" && state.dash) renderPriceChart(false);
+  if (state.cal) renderCalendar();
+  if (state.hist) renderHistoryTab(state.hist);
+  if (!$("scanBar").hidden && lastScanState) renderScan(lastScanState);
+}
+
+$("modalBody").addEventListener("change", async (ev) => {
+  const el = ev.target.closest("[data-set]");
+  if (!el) return;
+  const key = el.dataset.set;
+  const value = el.type === "checkbox" ? el.checked : key === "quick_update_minutes" ? Number(el.value) : el.value;
+  if (key === "auto_scan_time_local" && !value) return;  // half-typed time
+  const status = $("setStatus");
+  status.textContent = "Saving…";
+  try {
+    settingsData = await api("/api/settings", { method: "PUT", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ [key]: value }) });
+    const timeChanged = settingsData.timezone !== prefs.timezone || settingsData.clock !== prefs.clock;
+    Object.assign(prefs, { timezone: settingsData.timezone, clock: settingsData.clock });
+    if (timeChanged || key === "auto_scan_enabled") {
+      const focusKey = key;
+      $("modalBody").innerHTML = settingsHtml();  // labels inside the bubble show times too
+      $("modalBody").querySelector(`[data-set="${focusKey}"]`)?.focus();
+    }
+    if (timeChanged) rerenderTimes();
+    if (key === "quick_update_minutes" && state.dash) { state.dash.quick.interval_minutes = settingsData.quick_update_minutes; renderNewsWatch(state.dash); }
+    $("setStatus").textContent = "Saved ✓";
+    $("setStatus").className = "set-status bull-text small";
+  } catch (e) {
+    $("setStatus").textContent = `Couldn't save: ${e.message}`;
+    $("setStatus").className = "set-status bear-text small";
+  }
+});
+$("settingsBtn").onclick = () => openSettings($("settingsBtn"));
+
 /* ---------------- boot ---------------- */
 /* The program can start work on its own (the start-up scan, the scheduled scan, timed quick updates),
    so the page keeps asking what's running: every 2 s while something is, every 10 s otherwise. */
@@ -845,7 +974,7 @@ async function watchStatus() {
 }
 const kickStatus = () => { clearTimeout(statusTimer); statusTimer = setTimeout(watchStatus, 800); };
 
-loadDashboard().then(() => {
+loadSettings().then(loadDashboard).then(() => {
   const s = state.dash?.scan;
   if (s && !s.running && s.finished_at && Date.now() - new Date(s.finished_at) < 15 * 60000 && s.status !== "idle") {
     renderScan(s);  // a scan that finished shortly before the page opened

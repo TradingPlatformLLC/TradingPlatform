@@ -15,7 +15,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import calendar_service, learning, news_watch, scoring, storage
+from . import calendar_service, learning, news_watch, scoring, storage, user_settings
 from .config import FRONTEND_DIR, settings
 from .demo_data import sample_brief, sample_news_watch
 from .market_calendar import is_trading_day
@@ -30,6 +30,7 @@ scan_state: dict = {"running": False, "status": "idle", "step": 0, "total": 0, "
                     "trigger": None, "started_at": None, "finished_at": None}
 calendar_state: dict = {"running": False, "error": None}
 quick_state: dict = {"running": False, "step": "", "last_run": None, "prices_at": None, "error": None}
+QUICK_TICK_SECONDS = 30  # how often the quick-update timer checks whether one is due
 QUICK_STEP_TIMEOUT = 90  # seconds; a slow data source can't keep a quick update "Updating…" forever
 FRESH_SCAN_MINUTES = 60  # a full scan younger than this isn't repeated at start-up or by the auto scan
 
@@ -148,7 +149,7 @@ def build_dashboard() -> dict:
         "upcoming_high_impact": upcoming,
         "scan": scan_state,
         "news_watch": current_news_watch(brief),
-        "quick": {**quick_state, "interval_minutes": settings.quick_update_minutes},
+        "quick": {**quick_state, "interval_minutes": user_settings.get()["quick_update_minutes"]},
     }
 
 
@@ -261,8 +262,8 @@ def full_scan_is_fresh() -> bool:
 
 
 async def startup_tasks() -> None:
-    """Full scan when the program starts (unless one just ran), then quick updates on a timer."""
-    if settings.scan_on_start and not settings.demo_mode:
+    """Full scan when the program starts, unless one just ran (gear menu: "Full scan at start-up")."""
+    if user_settings.get()["scan_on_start"] and not settings.demo_mode:
         if full_scan_is_fresh():
             age = round(brief_age_minutes(latest_brief()))
             log.info("start-up: last full scan is %d minutes old; doing a quick update instead", age)
@@ -274,25 +275,32 @@ async def startup_tasks() -> None:
         else:
             log.info("start-up: running a full scan")
             await run_scan_job("start-up")
-    if settings.quick_update_minutes <= 0:
-        return
+
+
+async def quick_update_timer() -> None:
+    """Quick update every N minutes (gear menu; 0 = off), checked every QUICK_TICK_SECONDS."""
+    last = datetime.now(ET)
     while True:
-        await asyncio.sleep(settings.quick_update_minutes * 60)
-        await run_quick_update()
+        await asyncio.sleep(QUICK_TICK_SECONDS)
+        minutes = user_settings.get()["quick_update_minutes"]
+        if minutes and (datetime.now(ET) - last).total_seconds() >= minutes * 60:
+            await run_quick_update()
+            last = datetime.now(ET)
+
+
+def auto_scan_due(now: datetime, cfg: dict, last_run) -> bool:
+    if not cfg["auto_scan_enabled"] or last_run == now.date() or not is_trading_day(now.date()):
+        return False
+    hh, mm = (int(x) for x in cfg["auto_scan_time_et"].split(":"))
+    return (now.hour, now.minute) >= (hh, mm) and now.hour < 16
 
 
 async def auto_scan_loop() -> None:
-    """Run the full scan once each trading day at AUTO_SCAN_TIME (ET), unless one just ran."""
-    try:
-        hh, mm = (int(x) for x in settings.auto_scan_time.split(":"))
-    except ValueError:
-        log.warning("AUTO_SCAN_TIME %r is not HH:MM; auto scan disabled", settings.auto_scan_time)
-        return
+    """Run the full scan once each trading day at the scheduled time, unless one just ran."""
     last_run = None
     while True:
         now = datetime.now(ET)
-        if (is_trading_day(now.date()) and last_run != now.date()
-                and (now.hour, now.minute) >= (hh, mm) and now.hour < 16):
+        if auto_scan_due(now, user_settings.get(), last_run):
             last_run = now.date()
             if scan_state["running"] or full_scan_is_fresh():
                 log.info("auto scan skipped: a full scan is running or ran within the last hour")
@@ -304,8 +312,8 @@ async def auto_scan_loop() -> None:
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
-    tasks = [asyncio.create_task(startup_tasks())]
-    if settings.auto_scan_time and not settings.demo_mode:
+    tasks = [asyncio.create_task(startup_tasks()), asyncio.create_task(quick_update_timer())]
+    if not settings.demo_mode:
         tasks.append(asyncio.create_task(auto_scan_loop()))
     yield
     for t in tasks:
@@ -372,6 +380,19 @@ async def quick_update():
         raise HTTPException(409, "a quick update is already running")
     asyncio.create_task(run_quick_update())
     return {"started": True}
+
+
+@app.get("/api/settings")
+async def get_settings():
+    return user_settings.public()
+
+
+@app.put("/api/settings")
+async def put_settings(changes: dict):
+    try:
+        return user_settings.update(changes)
+    except (ValueError, TypeError) as exc:
+        raise HTTPException(400, str(exc))
 
 
 @app.get("/api/status")
