@@ -136,3 +136,24 @@ def demo_learning_history(days: int = 120):
         rec["adjustments"] = learning.learn(rec, model)
         preds.append(rec)
     return preds, model
+
+
+def sample_news_watch(brief: dict) -> dict:
+    """A fake quick-update result so the 'new since the scan' panel can be explored in demo mode."""
+    now = datetime.now(ET)
+    fresh = {
+        "geopolitics": ["DEMO: Shipping insurers raise Red Sea war-risk premiums again",
+                        "DEMO: Diplomats schedule new round of ceasefire talks"],
+        "fed_rates": ["DEMO: Fed governor says policy is 'well positioned' ahead of CPI"],
+        "earnings": ["DEMO: Chipmaker shares extend gains after guidance raise",
+                     "DEMO: Analysts lift price targets on mega-cap after earnings beat",
+                     "DEMO: Retailer to report after the close Thursday"],
+    }
+    cats = {}
+    for c in CATEGORIES:
+        titles = fresh.get(c.key, [])
+        cats[c.key] = {"name": c.name, "count": len(titles), "items": [
+            {"title": t, "source": "Demo Wire", "url": "https://example.com/demo",
+             "published": (now - timedelta(minutes=9 * (i + 1))).isoformat()} for i, t in enumerate(titles)]}
+    return {"checked_at": now.isoformat(), "since": brief["generated_at"],
+            "total_new": sum(v["count"] for v in cats.values()), "failed_sources": 0, "categories": cats}

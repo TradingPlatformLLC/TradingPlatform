@@ -101,7 +101,77 @@ function renderDashboard(d) {
   renderEvents($("eventsToday"), d.events_today, false, "No scheduled events today.");
   renderEvents($("upcoming"), d.upcoming_high_impact, true, "Nothing high-impact in the next 14 days (refresh the calendar).");
   renderCategories(br?.categories || []);
+  renderNewsWatch(d);
 }
+
+/* ---------------- quick update / news since the scan ---------------- */
+const clock = (iso) => new Date(iso).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+const ago = (iso) => {
+  const m = Math.round((Date.now() - new Date(iso)) / 60000);
+  return m < 1 ? "just now" : m < 60 ? `${m} min ago` : m < 1440 ? `${Math.floor(m / 60)} h ${m % 60} min ago` : new Date(iso).toLocaleString();
+};
+
+function renderNewsWatch(d) {
+  const w = d.news_watch, q = d.quick, br = d.brief;
+  const every = q.interval_minutes > 0 ? `Quick update every ${q.interval_minutes} min (no AI)` : "Automatic quick update is off";
+  $("quickInfo").textContent = `${every}${q.last_run ? ` · last ${clock(q.last_run)}` : ""}${q.error ? ` · last one failed: ${q.error}` : ""}`;
+  $("quickBtn").disabled = q.running || d.scan.running;
+  $("quickBtn").textContent = q.running ? "Updating…" : "Quick update";
+  if (!br) {
+    $("newsWatch").innerHTML = "<p class='muted small'>Run a full scan first; quick updates then watch for headlines published after it.</p>";
+    $("newsWatchList").innerHTML = "";
+    return;
+  }
+  if (!w) {
+    $("newsWatch").innerHTML = `<p class='muted small'>Full scan ${ago(br.generated_at)}. No headline check since then yet – click “Quick update” to check now.</p>`;
+    $("newsWatchList").innerHTML = "";
+    return;
+  }
+  const n = w.total_new;
+  $("newsWatch").innerHTML = `<div><span class="watch-count ${n ? "" : "muted"}">${n}</span>new headline${n === 1 ? "" : "s"} since the ${esc(clock(br.generated_at))} scan</div>
+    <div class="muted small">Checked ${esc(ago(w.checked_at))}${w.failed_sources ? ` · ${w.failed_sources} source${w.failed_sources === 1 ? "" : "s"} unavailable` : ""}.
+    ${n >= 8 ? "<strong>A lot has changed – consider a full scan to re-score.</strong>" : n ? "Scores still reflect the last full scan." : "Nothing new; the scores are current."}</div>`;
+  const cats = Object.entries(w.categories).filter(([, c]) => c.count).sort((a, b) => b[1].count - a[1].count);
+  $("newsWatchList").innerHTML = cats.map(([k, c]) =>
+    `<li class="clickable" data-watch="${esc(k)}" tabindex="0" role="button"><span>${esc(c.name)}</span><span class="n">+${c.count}</span></li>`).join("");
+}
+
+function newHeadlinesHtml(key) {
+  const c = state.dash?.news_watch?.categories?.[key];
+  if (!c?.count) return "";
+  const links = c.items.map((i) => `<a href="${esc(i.url)}" target="_blank" rel="noopener noreferrer">${esc(i.title)}
+    <span class="when">· ${esc(i.source)} · ${esc(ago(i.published))}</span></a>`).join("");
+  return `<h4>New since the last full scan (${c.count})</h4><div class="links">${links}</div>
+    ${c.count > c.items.length ? `<p class="muted small">Showing the newest ${c.items.length}.</p>` : ""}
+    <p class="muted small">Not scored yet – the score above is from the last full scan.</p>`;
+}
+
+function openWatch(key, anchor) {
+  const c = state.dash.news_watch.categories[key];
+  const cat = state.dash.brief?.categories?.find((x) => x.key === key);
+  $("modalBody").innerHTML = `
+    <div class="meta"><span>Quick update</span><span>· no AI</span></div>
+    <h3 id="modalTitle">${esc(c.name)}${cat ? ` <span class="${tone(cat.score)}-text">${signed(cat.score)}</span>` : ""}</h3>
+    ${cat ? `<div class="numbers">Last full-scan read: ${esc(cat.headline)}</div>` : ""}
+    ${newHeadlinesHtml(key)}`;
+  showModal(anchor);
+}
+
+async function quickUpdate() {
+  try {
+    await api("/api/quick-update", { method: "POST" });
+    $("quickBtn").disabled = true; $("quickBtn").textContent = "Updating…";
+    const wait = async () => {
+      let q;
+      try { q = await api("/api/quick-update"); } catch { setTimeout(wait, 3000); return; }
+      if (q.running) { setTimeout(wait, 1500); return; }
+      await loadDashboard();
+      if (q.error) showError(`Quick update failed: ${q.error}`);
+    };
+    setTimeout(wait, 800);
+  } catch (e) { showError(e.message); }
+}
+$("quickBtn").onclick = quickUpdate;
 
 function renderEvents(el, events, withDate, empty) {
   el.innerHTML = (events || []).map((e) => `
@@ -112,13 +182,15 @@ function renderEvents(el, events, withDate, empty) {
 }
 const shortDate = (iso) => new Date(iso + "T12:00:00").toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" });
 
+const newCount = (key) => state.dash?.news_watch?.categories?.[key]?.count || 0;
+
 function renderCategories(cats) {
   const el = $("categories");
   if (!cats.length) { el.innerHTML = "<div class='muted'>No category scores yet.</div>"; return; }
   el.innerHTML = cats.map((c) => {
     const w = Math.abs(c.score) / 2;
     return `<div class="card cat" tabindex="0">
-      <div class="cat-head"><span class="cat-name">${esc(c.name)}</span>
+      <div class="cat-head"><span class="cat-name">${esc(c.name)}${newCount(c.key) ? `<span class="new-badge" title="New headlines since the last full scan">+${newCount(c.key)} new</span>` : ""}</span>
         <span class="cat-score ${tone(c.score)}-text">${signed(c.score)}</span></div>
       <div class="div-bar" title="${signed(c.score)} on a -100..+100 scale"><div class="mid"></div>
         <div class="fill ${c.score >= 0 ? "pos" : "neg"}" style="width:${w}%"></div></div>
@@ -144,7 +216,8 @@ function openCategory(c, anchor) {
     <p>${esc(c.rationale || "")}</p>
     ${c.key_events?.length ? `<h4>Key developments</h4><ul>${c.key_events.map((k) => `<li>${esc(k)}</li>`).join("")}</ul>` : ""}
     <h4>Sources</h4>
-    ${srcs ? `<div class="links">${srcs}</div>` : `<p class="muted small">No source links for this category${state.dash?.brief?.demo ? " in demo data" : ""}.</p>`}`;
+    ${srcs ? `<div class="links">${srcs}</div>` : `<p class="muted small">No source links for this category${state.dash?.brief?.demo ? " in demo data" : ""}.</p>`}
+    ${newHeadlinesHtml(c.key)}`;
   showModal(anchor);
 }
 
@@ -434,9 +507,12 @@ $("modal").addEventListener("click", (ev) => { if (ev.target === $("modal")) clo
 document.addEventListener("keydown", (ev) => {
   if (ev.key === "Escape" && !$("modal").hidden) closeModal();
   if (ev.key === "Enter" && ev.target.dataset?.ev) openEvent(evRegistry.get(ev.target.dataset.ev), ev.target);
+  if (ev.key === "Enter" && ev.target.dataset?.watch) openWatch(ev.target.dataset.watch, ev.target);
 });
 document.addEventListener("click", (ev) => {
   if (ev.target.closest("a")) return;
+  const wEl = ev.target.closest("[data-watch]");
+  if (wEl) { openWatch(wEl.dataset.watch, wEl); return; }
   const evEl = ev.target.closest("[data-ev]");
   if (evEl) { const e = evRegistry.get(evEl.dataset.ev); if (e) openEvent(e, evEl); return; }
   const cell = ev.target.closest(".cal-cell[data-date]");
@@ -560,6 +636,7 @@ function renderScan(s) {
   const bar = $("scanBar");
   $("scanBtn").disabled = s.running;
   $("scanBtn").textContent = s.running ? "Scanning…" : "Run morning scan";
+  $("quickBtn").disabled = s.running;
   bar.classList.toggle("done", !s.running && s.status === "done");
   bar.classList.toggle("failed", !s.running && s.status === "failed");
   $("scanClose").hidden = s.running;
@@ -609,7 +686,15 @@ $("scanBtn").onclick = async () => {
 };
 
 /* ---------------- boot ---------------- */
-loadDashboard().then(() => { if (state.dash?.scan?.running) pollScan(); });
+loadDashboard().then(() => {
+  const s = state.dash?.scan;
+  if (!s) return;
+  if (s.running) { pollScan(); return; }  // e.g. the full scan that runs when the program starts
+  if (s.finished_at && Date.now() - new Date(s.finished_at) < 15 * 60000 && s.status !== "idle") {
+    renderScan(s);
+    if (s.error) showError(`Scan failed: ${s.error}`);
+  }
+});
 setInterval(loadDashboard, 5 * 60 * 1000); // refresh SPY quotes every 5 minutes
 window.addEventListener("resize", () => {
   if (state.dash) renderSpy(state.dash.technicals);
