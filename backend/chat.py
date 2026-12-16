@@ -136,6 +136,8 @@ def snapshot(dash: dict, history: dict | None, page: str, asked: str = "", chart
     out = [f"APP SNAPSHOT – {now:%A %B %d, %Y %I:%M %p} ET. The trader is looking at the "
            f"{PAGES.get(page, 'Dashboard')} page"
            + (f", with the {CHARTS[chart]} chart and its technical breakdown showing" if page == "spy" and chart in CHARTS else "")
+           + (f", with the time-period toggle on {CHARTS[chart]}, so the day score, SPY technicals tile and "
+              f"options posture on screen use that chart's technical score" if page == "dashboard" and chart in CHARTS else "")
            + "." + (" DEMO MODE: all data is sample data." if dash.get("demo_mode") else "")
            + (" Questions about a chart part mean that chart's breakdown unless they say otherwise."
               if page == "spy" and chart in CHARTS else "")]
@@ -145,6 +147,14 @@ def snapshot(dash: dict, history: dict | None, page: str, asked: str = "", chart
                f"{_signed(o['technical_score'])} x weight {o['weights']['technicals']:.2f} "
                f"(learned blend after {o.get('learning_updates', 0)} graded days). "
                f"Alignment: {o['alignment']['status']} – {o['alignment']['text']}")
+    views = dash.get("views") or {}
+    if any(views.values()):
+        out.append("Day score by time period (dashboard toggle; same news score, technical score from that chart, "
+                   "same blend; 120 Sessions is the one saved and graded): "
+                   + "; ".join(f"{CHARTS[s]}: technicals {_signed(v['technical_score'])} -> day score "
+                               f"{_signed(v['overall']['score'])} {v['overall']['label']}, alignment {v['overall']['alignment']['status']}, "
+                               f"posture {v['bias']['bias']} ({v['bias']['confidence']}%)"
+                               for s, v in views.items() if v))
     b = dash.get("bias") or {}
     if b:
         out.append(f"Trade bias shown: {b.get('bias')} (confidence {b.get('confidence')}%). Idea: {b.get('idea')} "

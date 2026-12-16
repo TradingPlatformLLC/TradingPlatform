@@ -163,6 +163,22 @@ def build_dashboard() -> dict:
     overall = scoring.overall_score(news, tech["score"], blend["news"], blend["technicals"])
     align = scoring.alignment(news, tech["score"])
     stale = bool(brief) and brief["generated_at"][:10] != today.isoformat()
+    expected_move = tech.get("expected_move")
+
+    # The dashboard's time-period toggle: the same day score and options posture built from the 1 Day,
+    # 1 Week or 120 Sessions technical score. 120 Sessions (with its learned weights) is the default and
+    # the one saved as the day's prediction; 1 Day and 1 Week use plain weights.
+    views = {}
+    for span in ("1d", "5d", "120"):
+        f = tech if span == "120" else (tech.get("frames") or {}).get(span)
+        if not f:
+            views[span] = None
+            continue
+        v_score = scoring.overall_score(news, f["score"], blend["news"], blend["technicals"])
+        v_align = scoring.alignment(news, f["score"])
+        views[span] = {"technical_score": f["score"], "technical_label": f["label"], "trend": f["trend"],
+                       "overall": {"score": v_score, "label": scoring.label_for(v_score), "alignment": v_align},
+                       "bias": scoring.trade_bias(v_score, v_align, expected_move, high_impact_today)}
 
     return {
         "as_of": datetime.now(ET).isoformat(),
@@ -178,7 +194,8 @@ def build_dashboard() -> dict:
             "learning_updates": model.get("updates", 0),
             "alignment": align,
         },
-        "bias": scoring.trade_bias(overall, align, tech.get("expected_move"), high_impact_today),
+        "bias": scoring.trade_bias(overall, align, expected_move, high_impact_today),
+        "views": views,
         "brief": brief,
         "brief_stale": stale,
         "technicals": tech,

@@ -43,6 +43,15 @@
   <main>
     <!-- ============ DASHBOARD ============ -->
     <section id="tab-dashboard" class="tabpane active">
+      <div class="period-bar">
+        <span class="muted small">Time period</span>
+        <div class="seg" id="dashSpan" role="tablist" aria-label="Time period for the technical score">
+          <button data-span="1d" role="tab">1 Day</button>
+          <button data-span="5d" role="tab">1 Week</button>
+          <button data-span="120" role="tab">120 Sessions</button>
+        </div>
+        <span class="muted small" id="dashSpanNote"></span>
+      </div>
       <div class="hero">
         <div class="card verdict" id="verdictCard">
           <div class="card-title card-title-row">Overall day score
@@ -71,7 +80,7 @@
             <div class="muted small" id="briefAge"></div>
           </div>
           <div class="card tile">
-            <div class="card-title">SPY technicals</div>
+            <div class="card-title" id="techTitle0">SPY technicals</div>
             <div class="tile-score" id="techScore">–</div>
             <div class="tile-label" id="techLabel"></div>
             <div class="muted small" id="spyQuote"></div>
