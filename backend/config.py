@@ -28,7 +28,10 @@ def _float(name: str, default: float) -> float:
 @dataclass(frozen=True)
 class Settings:
     ollama_host: str = os.environ.get("OLLAMA_HOST", "http://localhost:11434")
-    ollama_model: str = os.environ.get("OLLAMA_MODEL", "llama3.1:8b")
+    ollama_model: str = os.environ.get("OLLAMA_MODEL", "qwen3.5:4b")
+    # Thinking mode for models that support it (e.g. Qwen): off is much faster and works well for
+    # this kind of scoring; "on" may score a little more carefully; "auto" uses the model's default.
+    ollama_think: str = os.environ.get("OLLAMA_THINK", "off").strip().lower()
     ollama_num_ctx: int = int(_float("OLLAMA_NUM_CTX", 8192))
     ollama_concurrency: int = max(1, int(_float("OLLAMA_CONCURRENCY", 1)))
     demo_mode: bool = os.environ.get("DEMO_MODE", "0").strip().lower() in {"1", "true", "yes"}

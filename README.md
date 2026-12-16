@@ -63,7 +63,7 @@ Requires Python 3.11+ and [Ollama](https://ollama.com).
 
 1. Install Ollama and download a model (about 5 GB):
    ```bash
-   ollama pull llama3.1:8b
+   ollama pull qwen3.5:4b
    ```
 2. Install and start the app:
    ```bash
@@ -76,10 +76,12 @@ Requires Python 3.11+ and [Ollama](https://ollama.com).
 3. Open http://localhost:8000 and click **Run morning scan**. The first scan of the day also
    refreshes the calendar.
 
-- **Choosing a model:** set `OLLAMA_MODEL` in `.env`. Bigger models score news noticeably better;
-  `llama3.1:8b` runs on most machines with 8 GB+ of memory, and models like `qwen3:14b`,
-  `gemma3:12b` or `llama3.3:70b` are better if your hardware can run them. Any model you've
-  pulled with `ollama pull` works.
+- **Choosing a model:** the default is `qwen3.5:4b`, which is small and fast. Set `OLLAMA_MODEL`
+  in `.env` to use any other model you've pulled with `ollama pull`; larger models judge the news
+  more reliably if your hardware can run them.
+- **Thinking mode:** `OLLAMA_THINK=off` (the default) turns off the model's step-by-step reasoning,
+  which keeps scans fast. Set it to `on` to let models that support it reason before scoring
+  (slower), or `auto` to use the model's own default.
 - **Speed:** a scan is 9 model calls (one per category plus the summary). On a laptop this can
   take a few minutes; a GPU makes it much faster. If you have spare GPU memory, raise
   `OLLAMA_CONCURRENCY`.
