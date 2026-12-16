@@ -1,30 +1,51 @@
-"""Exercise the scan pipeline with the Claude calls stubbed out (no network)."""
+"""Exercise the scan pipeline with the news sources and the Ollama calls stubbed out (no network)."""
 import asyncio
+from datetime import datetime, timezone
 
-from backend import claude_client, news_agent
+from backend import llm, news_agent, news_sources
 from backend.categories import CATEGORIES
 
 
 def test_run_scan_pipeline(monkeypatch):
-    async def fake_research(system, prompt, max_searches=6, effort="medium"):
-        return claude_client.ResearchResult(text="Nothing material.", sources=[{"title": "x", "url": "https://e.com"}])
+    def fake_collect(cat):
+        if cat.key == "policy":
+            return [], ["google:x: URLError"]
+        return [{"title": f"{cat.key} headline", "source": "Reuters", "url": "https://e.com/a",
+                 "published": datetime.now(timezone.utc), "summary": ""}], []
 
-    async def fake_structured(system, prompt, model_cls, effort="high"):
-        assert "SPY technical picture" in prompt
-        return news_agent.DailyBrief(
-            summary="Calm day.", key_takeaways=["a"], watch_today=["b"], risks=["c"],
-            categories=[news_agent.CategoryAssessment(key=c.key, score=150 if c.key == "earnings" else 0,
-                                                      confidence=0.5, headline="h", rationale="r", key_events=[])
-                        for c in CATEGORIES if c.key != "policy"],
-        )
+    async def fake_ready():
+        return None
 
-    monkeypatch.setattr(claude_client, "research", fake_research)
-    monkeypatch.setattr(claude_client, "structured", fake_structured)
+    async def fake_structured(system, prompt, model_cls, retries=2):
+        if model_cls is news_agent.CategoryAssessment:
+            assert "Recent headlines" in prompt
+            score = 150 if "earnings headline" in prompt else 10
+            return model_cls(score=score, confidence=0.6, headline="h", rationale="r", key_events=["e"])
+        assert "SPY technical picture" in prompt and "+100" in prompt
+        return model_cls(summary="Calm day.", key_takeaways=["a"], watch_today=["b"], risks=["c"])
+
+    monkeypatch.setattr(news_sources, "collect", fake_collect)
+    monkeypatch.setattr(llm, "check_ready", fake_ready)
+    monkeypatch.setattr(llm, "structured", fake_structured)
     steps = []
     out = asyncio.run(news_agent.run_scan("SPY 600", [], lambda s, t, m: steps.append(m)))
     by_key = {c["key"]: c for c in out["categories"]}
-    assert len(out["categories"]) == len(CATEGORIES)
-    assert by_key["earnings"]["score"] == 100          # clamped
-    assert by_key["policy"]["headline"] == "Not scored"  # missing category handled
-    assert by_key["geopolitics"]["sources"][0]["url"] == "https://e.com"
-    assert steps[-1] == "Done"
+    assert [c["key"] for c in out["categories"]] == [c.key for c in CATEGORIES]
+    assert by_key["earnings"]["score"] == 100                       # clamped
+    assert by_key["policy"]["headline"] == "No recent headlines found"
+    assert by_key["policy"]["confidence"] == 0.0
+    assert by_key["geopolitics"]["sources"][0]["url"] == "https://e.com/a"
+    assert out["summary"] == "Calm day." and steps[-1] == "Done"
+
+
+def test_scan_stops_early_when_ollama_missing(monkeypatch):
+    async def not_ready():
+        raise llm.LLMUnavailable("Ollama model 'x' isn't installed. Run: ollama pull x")
+
+    monkeypatch.setattr(llm, "check_ready", not_ready)
+    try:
+        asyncio.run(news_agent.run_scan("", []))
+    except llm.LLMUnavailable as exc:
+        assert "ollama pull" in str(exc)
+    else:
+        raise AssertionError("expected LLMUnavailable")

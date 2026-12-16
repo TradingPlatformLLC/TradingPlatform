@@ -1,9 +1,12 @@
 # SPY Options Desk
 
-A pre-market decision-support dashboard for trading **SPY options only**. Each morning an AI
-research agent (Claude with web search) scans the catalysts that move the market, scores each
-category from **-100 (extremely bearish) to +100 (extremely bullish)**, writes a daily briefing,
-and combines everything with a technical read of SPY into one **overall day score**.
+A pre-market decision-support dashboard for trading **SPY options only**. Each morning it collects
+the news for every catalyst that moves the market, has a **local AI model running in Ollama** score
+each category from **-100 (extremely bearish) to +100 (extremely bullish)** and write a daily
+briefing, and combines everything with a technical read of SPY into one **overall day score**.
+
+No API keys and no paid services: market data and news come from free sources, and the AI runs on
+your own computer.
 
 > Decision support only — not financial advice. Options can lose 100% of the premium paid.
 
@@ -25,11 +28,24 @@ and combines everything with a technical read of SPY into one **overall day scor
 **Calendar** — month view and list of market-moving dates: CPI/PPI/PCE, jobs, FOMC, mega-cap
 earnings, OPEX and quad witching, market holidays and early closes.
 
+## Where the data comes from
+
+| Data | Source (all free, no keys) |
+|---|---|
+| SPY and VIX prices | Yahoo Finance via `yfinance`, refreshed every 5 minutes |
+| News headlines | Google News RSS searches (queries per category in `backend/categories.py`) and Yahoo Finance news for SPY, the index, VIX, oil, the 10-year yield and the mega-caps |
+| Mega-cap earnings dates | Yahoo Finance via `yfinance` |
+| This week's US economic releases, with forecast and previous values | the free Forex Factory weekly calendar feed (unofficial; it only covers the current week, so past weeks are kept) |
+| Holidays, early closes, OPEX, quad witching, 2026 FOMC dates | computed in `backend/market_calendar.py` |
+
+A local model can't browse the web, so the app gathers the headlines itself (up to 25 from the last
+72 hours per category) and gives them to the model. The model is told to use only those headlines.
+
 ## How the scores work
 
 | Score | Source |
 |---|---|
-| Category scores | Claude researches each category online, then scores it against a fixed rubric. ±50 and beyond is reserved for news that moves the whole index (hot CPI, war, mega-cap blowout earnings); quiet or priced-in news stays near 0. Each score has a 0–1 confidence. |
+| Category scores | The local model reads each category's headlines (one category per call) and scores it against a fixed rubric. ±50 and beyond is reserved for news that moves the whole index (hot CPI, war, mega-cap blowout earnings); quiet or priced-in news stays near 0. Each score has a 0–1 confidence. |
 | News composite | 70% confidence-weighted average of the categories + 30% the single most extreme category, so one major shock isn't averaged away by quiet categories. Base weights are in `backend/categories.py`. |
 | SPY technicals | Computed in code from daily data: trend (price vs SMA 20/50/200, golden/death cross) 30%, momentum (RSI, MACD) 20%, short-term (EMA 9/21, 5-day return) 15%, support/resistance (swing levels, breaks, prior-day range, 52-week extremes) 20%, volatility (VIX level and change) 15%. |
 | Overall day score | News 55% / technicals 45% (set in `.env`). When news and chart point opposite ways, the score is pulled 25% toward zero and flagged as a divergence. |
@@ -43,39 +59,46 @@ Market sentiment & positioning. Add or reweight categories in `backend/categorie
 
 ## Setup
 
-Requires Python 3.11+.
+Requires Python 3.11+ and [Ollama](https://ollama.com).
 
-```bash
-python -m venv .venv && source .venv/bin/activate
-pip install -r requirements.txt
-cp .env.example .env
-ant auth login   # or set ANTHROPIC_API_KEY in .env
-uvicorn backend.main:app --reload
-```
+1. Install Ollama and download a model (about 5 GB):
+   ```bash
+   ollama pull llama3.1:8b
+   ```
+2. Install and start the app:
+   ```bash
+   python -m venv .venv
+   source .venv/bin/activate          # Windows: .venv\Scripts\activate
+   pip install -r requirements.txt
+   cp .env.example .env               # Windows: copy .env.example .env
+   uvicorn backend.main:app --reload
+   ```
+3. Open http://localhost:8000 and click **Run morning scan**. The first scan of the day also
+   refreshes the calendar.
 
-Open http://localhost:8000, click **Run morning scan**, then **Calendar → Refresh with AI agent**
-once a week or so.
-
-- **Try it without an API key:** set `DEMO_MODE=1` in `.env` to explore the UI with sample data.
-- **Automatic morning scan:** with `AUTO_SCAN_TIME=08:45` the calendar and news scan run each
-  trading day at 8:45 AM ET while the server is running.
-- Market data comes from Yahoo Finance (`yfinance`) and refreshes every 5 minutes. If the download
-  fails the app shows sample data and a red warning banner.
-- If Claude Code warns that its own `/login` is expiring, run `/login` before using `ant auth login`.
-
-### Cost
-A morning scan makes 8 research calls with web search plus 1 scoring call on Claude Opus 5.5
-(`CLAUDE_MODEL` in `.env`). The calendar refresh is 2 calls. Server-side refusal fallback is
-enabled, so if a request is declined it is retried on a fallback model automatically.
+- **Choosing a model:** set `OLLAMA_MODEL` in `.env`. Bigger models score news noticeably better;
+  `llama3.1:8b` runs on most machines with 8 GB+ of memory, and models like `qwen3:14b`,
+  `gemma3:12b` or `llama3.3:70b` are better if your hardware can run them. Any model you've
+  pulled with `ollama pull` works.
+- **Speed:** a scan is 9 model calls (one per category plus the summary). On a laptop this can
+  take a few minutes; a GPU makes it much faster. If you have spare GPU memory, raise
+  `OLLAMA_CONCURRENCY`.
+- **Try it without Ollama:** set `DEMO_MODE=1` in `.env` to explore the UI with sample data.
+- **Automatic morning scan:** with `AUTO_SCAN_TIME=08:45` the scan runs each trading day at
+  8:45 AM ET while the server is running.
+- If Ollama isn't running or the model isn't downloaded, the scan stops right away and the
+  dashboard tells you what to do. If the SPY price download fails, the app shows sample data and a
+  red warning banner.
 
 ## Project layout
 
 ```
 backend/
   main.py             FastAPI app, scan job, auto-scan scheduler, API routes
-  news_agent.py       research each category (parallel) -> score + write the brief
-  claude_client.py    Anthropic SDK calls: web research and structured (validated JSON) output
-  calendar_service.py AI calendar agent + merge with computed dates
+  news_agent.py       collect news per category -> score each with Ollama -> write the brief
+  news_sources.py     Google News RSS + Yahoo Finance news collection
+  llm.py              Ollama calls with JSON output validated against Pydantic models
+  calendar_service.py earnings dates + weekly economic releases, merged with computed dates
   market_calendar.py  NYSE holidays, early closes, OPEX/quad witching, FOMC dates
   technicals.py       SPY indicators, support/resistance, technical score
   scoring.py          news composite, overall score, alignment, options posture

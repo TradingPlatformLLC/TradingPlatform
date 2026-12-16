@@ -84,7 +84,7 @@ def build_dashboard() -> dict:
         "as_of": datetime.now(ET).isoformat(),
         "market_open_today": is_trading_day(today),
         "demo_mode": settings.demo_mode,
-        "model": settings.model,
+        "model": f"Ollama · {settings.ollama_model}",
         "overall": {
             "score": overall,
             "label": scoring.label_for(overall),
@@ -122,6 +122,13 @@ async def run_scan_job() -> None:
             await asyncio.sleep(1)
             brief = sample_brief()
         else:
+            from . import llm
+
+            await llm.check_ready()  # fail fast if Ollama isn't running, before slower steps
+            cal = storage.load("calendar") or {}
+            if not (cal.get("updated_at") or "").startswith(today_et().isoformat()):
+                scan_state["message"] = "Refreshing calendar"
+                await run_calendar_job()
             tech = await asyncio.to_thread(spy_technicals)
             events = calendar_service.events_on(today_et())
             brief = await run_scan(technical_summary(tech), events, progress)
@@ -160,7 +167,7 @@ async def run_calendar_job() -> None:
 
 
 async def auto_scan_loop() -> None:
-    """Run the calendar refresh + news scan once each trading day at AUTO_SCAN_TIME (ET)."""
+    """Run the news scan (which also refreshes the calendar) once each trading day at AUTO_SCAN_TIME (ET)."""
     try:
         hh, mm = (int(x) for x in settings.auto_scan_time.split(":"))
     except ValueError:
@@ -173,7 +180,6 @@ async def auto_scan_loop() -> None:
                 and (now.hour, now.minute) >= (hh, mm) and now.hour < 16):
             last_run = now.date()
             log.info("auto scan starting")
-            await run_calendar_job()
             await run_scan_job()
         await asyncio.sleep(60)
 
@@ -226,7 +232,7 @@ async def calendar(days: int = 60):
 @app.post("/api/calendar/refresh")
 async def calendar_refresh():
     if settings.demo_mode:
-        raise HTTPException(400, "calendar agent is disabled in demo mode")
+        raise HTTPException(400, "calendar refresh is disabled in demo mode")
     if calendar_state["running"]:
         raise HTTPException(409, "calendar refresh already running")
     asyncio.create_task(run_calendar_job())

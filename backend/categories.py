@@ -15,7 +15,9 @@ class Category:
     key: str
     name: str
     weight: float
-    focus: str  # what the research agent should look for
+    focus: str  # what the model should pay attention to when scoring
+    queries: tuple[str, ...] = ()  # Google News searches used to collect headlines
+    tickers: tuple[str, ...] = ()  # Yahoo Finance symbols whose news feeds are collected
 
 
 CATEGORIES: list[Category] = [
@@ -28,6 +30,8 @@ CATEGORIES: list[Category] = [
             "elections and government collapses, tariffs and trade wars, major policy shifts in "
             "China, Europe, Middle East, Russia/Ukraine, Taiwan; oil supply shocks"
         ),
+        queries=("war OR ceasefire OR military escalation markets", "sanctions OR tariffs OR trade war stocks", "oil prices geopolitical", "China Taiwan OR Russia Ukraine OR Middle East markets"),
+        tickers=("CL=F",),
     ),
     Category(
         key="fed_rates",
@@ -38,6 +42,8 @@ CATEGORIES: list[Category] = [
             "probabilities (CME FedWatch), Treasury yields (2y/10y), dollar strength, "
             "bond auctions, balance sheet / QT changes"
         ),
+        queries=("Federal Reserve interest rates", "Fed Powell OR FOMC OR Fed governor", "Treasury yields 10-year"),
+        tickers=("^TNX",),
     ),
     Category(
         key="inflation",
@@ -47,6 +53,8 @@ CATEGORIES: list[Category] = [
             "CPI, core CPI, PPI, PCE and core PCE releases versus consensus estimates, "
             "inflation expectations, wage growth, energy and shelter prices"
         ),
+        queries=("CPI inflation report", "PPI producer prices OR PCE inflation", "inflation expectations"),
+        tickers=(),
     ),
     Category(
         key="economy",
@@ -56,6 +64,8 @@ CATEGORIES: list[Category] = [
             "nonfarm payrolls, unemployment rate, jobless claims, JOLTS, GDP, retail sales, "
             "ISM manufacturing/services PMI, consumer sentiment, housing data, recession signals"
         ),
+        queries=("jobs report nonfarm payrolls OR unemployment rate", "jobless claims OR retail sales OR ISM PMI", "US GDP OR recession economy"),
+        tickers=(),
     ),
     Category(
         key="earnings",
@@ -66,6 +76,8 @@ CATEGORIES: list[Category] = [
             "Amazon, Alphabet, Meta, Broadcom, Tesla, Berkshire, JPMorgan, Eli Lilly, etc.) "
             "and bellwethers; beats/misses, after-hours moves, AI capex commentary"
         ),
+        queries=("earnings beat OR miss guidance megacap", "Nvidia OR Apple OR Microsoft earnings", "Amazon OR Alphabet OR Meta OR Broadcom OR Tesla earnings"),
+        tickers=("NVDA", "AAPL", "MSFT", "AMZN", "GOOGL", "META", "AVGO", "TSLA"),
     ),
     Category(
         key="corporate",
@@ -75,6 +87,8 @@ CATEGORIES: list[Category] = [
             "major M&A, antitrust rulings, product launches, layoffs, bank stress, "
             "credit events, semiconductor export controls, sector rotation, big analyst calls"
         ),
+        queries=("merger acquisition deal stocks", "antitrust ruling OR export controls chips", "bank stress OR credit markets"),
+        tickers=("JPM",),
     ),
     Category(
         key="policy",
@@ -84,6 +98,8 @@ CATEGORIES: list[Category] = [
             "government shutdown risk, debt ceiling, tax legislation, stimulus or spending "
             "bills, regulatory actions, executive orders affecting markets"
         ),
+        queries=("government shutdown OR debt ceiling", "Congress tax bill OR spending bill markets", "executive order markets"),
+        tickers=(),
     ),
     Category(
         key="sentiment",
@@ -94,6 +110,8 @@ CATEGORIES: list[Category] = [
             "(Asia/Europe), fund flows, options positioning / gamma exposure, OPEX effects, "
             "put/call ratio, notable market-wide technical breakdowns or breakouts"
         ),
+        queries=("stock market today S&P 500 futures", "VIX volatility stocks", "Wall Street week ahead"),
+        tickers=("SPY", "^GSPC", "^VIX"),
     ),
 ]
 

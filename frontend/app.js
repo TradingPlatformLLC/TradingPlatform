@@ -57,7 +57,7 @@ function setScore(el, s) {
 
 function renderDashboard(d) {
   const o = d.overall, t = d.technicals, b = d.bias;
-  $("asOf").textContent = `As of ${new Date(d.as_of).toLocaleString()} · ${d.market_open_today ? "Market open today" : "Market closed today"} · model ${d.model}`;
+  $("asOf").textContent = `As of ${new Date(d.as_of).toLocaleString()} · ${d.market_open_today ? "Market open today" : "Market closed today"} · AI: ${d.model}`;
   $("modeBadge").hidden = !d.demo_mode;
 
   setScore($("overallScore"), o.score);
@@ -91,7 +91,7 @@ function renderDashboard(d) {
   $("biasDisclaimer").textContent = b.disclaimer;
 
   const br = d.brief;
-  $("summary").innerHTML = br ? md(br.summary) : "<p class='muted'>Run the morning scan to have the AI agent research today's news and write a briefing.</p>";
+  $("summary").innerHTML = br ? md(br.summary) : "<p class='muted'>Run the morning scan to collect today's news and have your local Ollama model score it and write a briefing.</p>";
   list($("takeaways"), br?.key_takeaways);
   list($("watchToday"), br?.watch_today);
   list($("risks"), br?.risks);
@@ -262,8 +262,8 @@ function renderCalendar() {
   const c = state.cal, first = state.calMonth;
   $("calMonth").textContent = first.toLocaleDateString(undefined, { month: "long", year: "numeric" });
   $("calUpdated").textContent = c.demo_mode ? "Sample events (demo mode)"
-    : c.refresh.running ? "AI agent is researching the calendar…"
-    : c.updated_at ? `AI events updated ${new Date(c.updated_at).toLocaleString()}` : "AI events not fetched yet";
+    : c.refresh.running ? "Fetching earnings dates and economic releases…"
+    : c.updated_at ? `Earnings & economic releases updated ${new Date(c.updated_at).toLocaleString()}` : "Earnings & economic releases not fetched yet – click Refresh";
   $("calRefresh").disabled = c.demo_mode || c.refresh.running;
   if (c.refresh.error) showError(`Calendar refresh failed: ${c.refresh.error}`);
 

@@ -1,11 +1,12 @@
-"""The morning scan: research every catalyst category online, then score and summarize the day.
+"""The morning scan: collect each category's news, score it with a local Ollama model, then summarize.
 
 Pipeline
-  1. One web-research call per category, run in parallel (Claude + web search).
-  2. One scoring call that reads all findings, the SPY technical picture and today's
-     calendar, and returns validated JSON: per-category scores, the AI daily summary,
-     and what to watch.
-  3. Code (not the model) combines the scores into the news composite and overall day score.
+  1. Collect recent headlines per category (Google News RSS + Yahoo Finance, see news_sources.py).
+  2. One local-model call per category scores it from -100 to 100 against a fixed rubric.
+     Small models do much better with one focused category at a time than with everything at once.
+  3. One more call writes the daily briefing from the category results, the SPY technical
+     picture and today's calendar.
+  4. Code (not the model) combines the scores into the news composite and overall day score.
 """
 
 from __future__ import annotations
@@ -17,13 +18,13 @@ from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, Field
 
-from . import claude_client
+from . import llm, news_sources
 from .categories import CATEGORIES, Category
 
 log = logging.getLogger(__name__)
 ET = ZoneInfo("America/New_York")
 
-SCORING_RUBRIC = """Score scale (-100 to +100) for each category = the expected impact on SPY TODAY / this week.
+SCORING_RUBRIC = """Score scale (-100 to +100) = the expected impact on SPY (the S&P 500 ETF) TODAY / this week.
 Score the MARKET IMPACT, not whether the news is "good" in a moral sense.
   -100 to -80  Extreme negative shock: new major war or major escalation, financial-system crisis,
                CPI far hotter than expected forcing a hawkish Fed repricing, emergency rate hike.
@@ -37,14 +38,14 @@ Score the MARKET IMPACT, not whether the news is "good" in a moral sense.
   +80 to +100  Extreme positive: a major war ends, surprise large rate cut, historic policy relief.
 Rules:
   - Reserve |score| >= 50 for news that will genuinely move the whole index, not one stock.
-  - Already-priced-in or stale news (older than ~3 days with no new development) scores near 0.
-  - Results versus CONSENSUS matter more than the absolute number.
-  - confidence (0.0-1.0) = how sure you are of the direction and that the news is real, current
-    and material. Use low confidence when sources were thin or conflicting."""
+  - Old news (more than ~3 days) or news that is already priced in scores near 0.
+  - Results versus EXPECTATIONS matter more than the absolute number.
+  - Use ONLY the headlines provided. Do not invent events. If the headlines are thin, say so,
+    keep the score near 0 and use low confidence.
+  - confidence (0.0-1.0) = how sure you are of the direction and that the news is material."""
 
 
 class CategoryAssessment(BaseModel):
-    key: str = Field(description="category key exactly as given")
     score: int = Field(description="-100 (extremely bearish for SPY) to 100 (extremely bullish)")
     confidence: float = Field(description="0.0 to 1.0")
     headline: str = Field(description="one-line summary of the most important development")
@@ -52,108 +53,101 @@ class CategoryAssessment(BaseModel):
     key_events: list[str] = Field(description="up to 5 short bullet points of specific developments")
 
 
-class DailyBrief(BaseModel):
-    summary: str = Field(description="3-5 short paragraphs: the AI daily briefing for a SPY options trader")
+class DailySummary(BaseModel):
+    summary: str = Field(description="3-5 short paragraphs: the daily briefing for a SPY options trader")
     key_takeaways: list[str] = Field(description="3-6 crisp bullets a trader should know before the open")
     watch_today: list[str] = Field(description="specific times/events/levels to watch during today's session")
     risks: list[str] = Field(description="the main upside and downside risks to the day's bias")
-    categories: list[CategoryAssessment]
 
-
-SYSTEM_RESEARCH = (
-    "You are a market-news research agent for a trader who trades only SPY (S&P 500 ETF) options. "
-    "Use web search to find the most recent, credible developments. Prefer primary and major "
-    "financial sources (Reuters, Bloomberg, AP, WSJ, CNBC, FT, BLS, Federal Reserve, company IR). "
-    "Note the publication date of every item and ignore stale news. Report facts, numbers versus "
-    "consensus, and the likely direction of impact on SPY. Be concise: at most ~350 words."
-)
 
 SYSTEM_SCORING = (
-    "You are the chief market strategist for a SPY options trading desk. You turn research notes "
-    "into calibrated scores and a clear pre-market briefing. You are disciplined: you do not "
-    "exaggerate, and you reserve extreme scores for genuinely index-moving events.\n\n" + SCORING_RUBRIC
+    "You are a disciplined market strategist for a trader who trades only SPY options. You read "
+    "news headlines and score how they will move the S&P 500. You do not exaggerate, and you "
+    "reserve extreme scores for genuinely index-moving events. Reply with JSON only.\n\n" + SCORING_RUBRIC
+)
+SYSTEM_SUMMARY = (
+    "You are the chief strategist for a SPY options desk writing the pre-market briefing. Be concrete "
+    "and plain-spoken. Use only the information provided; never invent numbers or events. Reply with JSON only."
 )
 
 
-def _research_prompt(cat: Category, now: datetime) -> str:
-    return (
+async def _score_category(cat: Category, now: datetime, sem: asyncio.Semaphore) -> dict:
+    items, errors = await asyncio.to_thread(news_sources.collect, cat)
+    sources = [{"title": i["title"], "url": i["url"]} for i in items[:8] if i["url"]]
+    if not items:
+        return {"key": cat.key, "name": cat.name, "score": 0, "confidence": 0.0,
+                "headline": "No recent headlines found", "rationale": "No news could be collected for this category"
+                + (f" ({len(errors)} sources failed)." if errors else "."), "key_events": [], "sources": []}
+    prompt = (
         f"Current date/time: {now:%A, %B %d, %Y %I:%M %p} ET.\n"
-        f"Category: {cat.name}\n"
-        f"Look for: {cat.focus}.\n\n"
-        "Find what happened in the last 24-72 hours and what is scheduled for today and the next few "
-        "trading days. For each item give: what happened, when, actual vs expected (if data), and the "
-        "likely effect on SPY (bullish / bearish / neutral) and how big. If nothing material happened, "
-        "say so plainly."
+        f"Category: {cat.name}\nWhat matters here: {cat.focus}.\n\n"
+        f"Recent headlines (newest first):\n{news_sources.as_prompt_lines(items)}\n\n"
+        "Score this category's impact on SPY for today's session."
     )
-
-
-async def _research_one(cat: Category, now: datetime, sem: asyncio.Semaphore) -> tuple[Category, claude_client.ResearchResult]:
     async with sem:
         try:
-            res = await claude_client.research(SYSTEM_RESEARCH, _research_prompt(cat, now))
+            a = await llm.structured(SYSTEM_SCORING, prompt, CategoryAssessment)
         except Exception as exc:
-            log.exception("research failed for %s", cat.key)
-            res = claude_client.ResearchResult(text=f"(research failed: {exc})", sources=[])
-        return cat, res
+            log.exception("scoring failed for %s", cat.key)
+            return {"key": cat.key, "name": cat.name, "score": 0, "confidence": 0.0,
+                    "headline": "Scoring failed", "rationale": f"The local model failed: {exc}",
+                    "key_events": [i["title"] for i in items[:5]], "sources": sources}
+    return {"key": cat.key, "name": cat.name,
+            "score": max(-100, min(100, a.score)), "confidence": max(0.0, min(1.0, a.confidence)),
+            "headline": a.headline, "rationale": a.rationale, "key_events": a.key_events[:5],
+            "sources": sources, "headline_count": len(items)}
 
 
 async def run_scan(technical_summary: str, todays_events: list[dict], progress=None) -> dict:
     """Run the full scan. `progress(step, total, message)` is called as work completes."""
+    from .config import settings
+
+    await llm.check_ready()
     now = datetime.now(ET)
-    sem = asyncio.Semaphore(4)
+    sem = asyncio.Semaphore(settings.ollama_concurrency)
     total = len(CATEGORIES) + 1
     done = 0
-    results: dict[str, claude_client.ResearchResult] = {}
+    results: dict[str, dict] = {}
 
-    tasks = [asyncio.create_task(_research_one(c, now, sem)) for c in CATEGORIES]
+    if progress:
+        progress(0, total, "Collecting news and scoring categories")
+    tasks = [asyncio.create_task(_score_category(c, now, sem)) for c in CATEGORIES]
     for fut in asyncio.as_completed(tasks):
-        cat, res = await fut
-        results[cat.key] = res
+        r = await fut
+        results[r["key"]] = r
         done += 1
         if progress:
-            progress(done, total, f"Researched: {cat.name}")
+            progress(done, total, f"Scored: {r['name']}")
+    categories_out = [results[c.key] for c in CATEGORIES]
 
-    notes = "\n\n".join(
-        f"### {c.name} (key: {c.key})\n{results[c.key].text or '(no findings)'}" for c in CATEGORIES
+    cat_txt = "\n\n".join(
+        f"### {c['name']}: score {c['score']:+d} (confidence {c['confidence']:.1f})\n{c['headline']}\n"
+        f"{c['rationale']}\n" + "\n".join(f"- {e}" for e in c["key_events"])
+        for c in categories_out
     )
     events_txt = "\n".join(
         f"- {e.get('time_et') or 'TBD'}: {e['title']} [{e.get('importance', '')}]" for e in todays_events
     ) or "- No scheduled high-impact events found for today."
     prompt = (
         f"Today is {now:%A, %B %d, %Y}, {now:%I:%M %p} ET.\n\n"
-        f"## Research notes by category\n{notes}\n\n"
+        f"## Category scores and findings\n{cat_txt}\n\n"
         f"## Today's scheduled events\n{events_txt}\n\n"
         f"## SPY technical picture (computed from price data)\n{technical_summary}\n\n"
-        "Score EVERY category listed above (use the exact keys) and write the daily briefing. "
-        "The summary should open with the single most important thing for today's SPY session, "
-        "then cover the overall tone, the key catalysts and the scheduled events, and say whether "
-        "the price action confirms or contradicts the news. Write for a trader, in plain language."
+        "Write the daily briefing. Open with the single most important thing for today's SPY session, "
+        "then cover the overall tone, the key catalysts and scheduled events, and say whether SPY's "
+        "price action confirms or contradicts the news."
     )
     if progress:
-        progress(done, total, "Scoring categories and writing the daily summary")
-    brief = await claude_client.structured(SYSTEM_SCORING, prompt, DailyBrief)
-
-    by_key = {a.key: a for a in brief.categories}
-    categories_out = []
-    for c in CATEGORIES:
-        a = by_key.get(c.key)
-        categories_out.append({
-            "key": c.key,
-            "name": c.name,
-            "score": max(-100, min(100, a.score)) if a else 0,
-            "confidence": max(0.0, min(1.0, a.confidence)) if a else 0.0,
-            "headline": a.headline if a else "Not scored",
-            "rationale": a.rationale if a else "",
-            "key_events": a.key_events[:5] if a else [],
-            "sources": results[c.key].sources[:8],
-        })
+        progress(done, total, "Writing the daily summary")
+    s = await llm.structured(SYSTEM_SUMMARY, prompt, DailySummary)
     if progress:
         progress(total, total, "Done")
     return {
         "generated_at": now.isoformat(),
-        "summary": brief.summary,
-        "key_takeaways": brief.key_takeaways,
-        "watch_today": brief.watch_today,
-        "risks": brief.risks,
+        "model": settings.ollama_model,
+        "summary": s.summary,
+        "key_takeaways": s.key_takeaways,
+        "watch_today": s.watch_today,
+        "risks": s.risks,
         "categories": categories_out,
     }
