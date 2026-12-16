@@ -947,6 +947,50 @@ function renderLiveGrade(h) {
   if (wasOpen) $("liveGrade").querySelector("details").open = true;
 }
 
+/* Which inputs predict SPY: every news category, chart and chart part graded on its own against the
+   move after the scan, with the weight the learning has given it so far. */
+function learnedWeightText(h, key) {
+  const m = h.model || {};
+  const both = (x) => (x ? `×${fmt(x.neg, 2)} bearish · ×${fmt(x.pos, 2)} bullish` : "–");
+  if (key.startsWith("cat:")) return both(m.multipliers?.[key.slice(4)]);
+  if (key.startsWith("part:")) return both(m.tech_multipliers?.[key.slice(5)]);
+  if (key.startsWith("chart:")) {
+    const mix = m.chart_mixes?.[h.trade_style];
+    const tot = mix ? Object.values(mix).reduce((a, b) => a + b, 0) : 0;
+    return mix && tot ? `${Math.round((mix[key.slice(6)] || 0) / tot * 100)}% of the chart mix` : "–";
+  }
+  if (key === "news") return m.blend ? `${Math.round(m.blend.news * 100)}% of the day score` : "–";
+  if (key === "tech") return m.blend ? `${Math.round(m.blend.technicals * 100)}% of the day score` : "–";
+  return "–";
+}
+function renderInputs(h) {
+  const rows = h.stats.inputs || [];
+  const t = h.stats.timing || {};
+  const part = (x, label) => (x?.count ? `${label}: ${pct(x.hit_rate)} right (${x.direction_hits}/${x.count})` : null);
+  $("inputsTiming").textContent = [part(t.pre_open, "Predictions made before the open"), part(t.after_open, "made after the open")]
+    .filter(Boolean).join(" · ");
+  if (!rows.length) {
+    $("inputsTable").innerHTML = `<tr><td class="muted small">No graded days yet.</td></tr>`;
+    return;
+  }
+  const groups = { total: "Overall", news: "News categories", chart: "Charts", part: "120 Sessions chart parts" };
+  let last = null;
+  $("inputsTable").innerHTML = `<tr><th>Input</th><th>Calls</th><th>Right</th><th title="How closely the score tracks the move after the scan, −1 to +1">Correlation</th><th>Learned weight</th><th>Verdict</th></tr>`
+    + rows.map((r) => {
+      const head = r.group !== last ? `<tr class="grp"><td colspan="6">${esc(groups[r.group] || r.group)}</td></tr>` : "";
+      last = r.group;
+      const cls = r.verdict === "predictive" ? "predictive" : r.verdict === "misleading" ? "misleading" : "quiet";
+      const avgs = [r.avg_when_bullish != null ? `when bullish SPY averaged ${signed(r.avg_when_bullish)}` : null,
+        r.avg_when_bearish != null ? `when bearish ${signed(r.avg_when_bearish)}` : null].filter(Boolean).join(", ");
+      return `${head}<tr title="${esc(avgs)}"><td>${esc(r.name.replace(" (120 Sessions)", ""))}</td>
+        <td>${r.sides} <span class="muted small">of ${r.days} days</span></td>
+        <td>${r.hit_rate == null ? "–" : `<strong>${pct(r.hit_rate)}</strong> <span class="muted small">${r.hits}/${r.sides}</span>`}</td>
+        <td class="${r.corr > 0.05 ? "bull" : r.corr < -0.05 ? "bear" : "muted"}-text">${r.corr == null ? "–" : (r.corr > 0 ? "+" : "") + fmt(r.corr, 2)}</td>
+        <td class="muted small">${esc(learnedWeightText(h, r.key))}</td>
+        <td><span class="verdict-chip ${cls}">${esc(r.verdict)}</span></td></tr>`;
+    }).join("");
+}
+
 function renderHistoryTab(h) {
   renderLiveGrade(h);
   const st = h.stats, graded = h.predictions.filter((p) => p.outcome);
@@ -974,6 +1018,7 @@ function renderHistoryTab(h) {
       <div class="tile-score">${c.count ? pct(c.hit_rate) : "–"}</div>
       <div class="muted small">${c.count ? `${c.hits}/${c.count} calls right · avg error ${fmt(c.mean_abs_error, 0)} pts${c.last20_hit_rate != null && c.count > 20 ? ` · last 20: ${pct(c.last20_hit_rate)}` : ""}` : "no graded days yet"}${c.pending ? ` · ${c.pending} waiting` : ""}</div></div>`;
   }).join("");
+  renderInputs(h);
   $("histStats").innerHTML = tiles.map(([t, v, sub]) =>
     `<div class="card"><div class="card-title">${esc(t)}</div><div class="tile-score">${esc(v)}</div><div class="muted small">${esc(sub)}</div></div>`).join("");
 
@@ -1043,8 +1088,10 @@ function renderHistoryTab(h) {
         <td>${signed(v.error)}</td>
         <td><span class="hit ${v.direction_hit ? "yes" : "no"} soft">${v.direction_hit ? "✓ on track" : "✗ off track"}</span></td></tr>`;
       }
+      const late = p.timing?.kind === "after-open"
+        ? ` <span class="time-tag" title="Scanned ${p.timing.minutes_after_open} min after the open – judged on the move after the scan">after open</span>` : "";
       return `<tr class="clickable" data-pred="${esc(p.target_date)}" tabindex="0" role="button">
-        <td>${esc(shortDate(p.target_date))}</td>
+        <td>${esc(shortDate(p.target_date))}${late}</td>
         <td><strong class="${tone(p.overall)}-text">${signed(p.overall)}</strong> <span class="muted small">${esc(p.label)}</span></td>
         ${tfCell(p)}
         <td>${o ? `${pctMove(o.return_pct)}${o.horizon === "0dte" ? ` <span class="muted small">open→close</span>` : o.days > 1 ? ` <span class="muted small">5 days</span>` : ""}` : `<span class='muted'>${horizonDays(p) > 1 ? "waiting for 5 days" : "waiting for close"}</span>`}</td>
@@ -1110,6 +1157,40 @@ function techBreakdownHtml(p) {
     ${ind ? `<div class="muted small" style="margin-top:6px">${esc(ind)}</div>` : ""}`;
 }
 
+function timingHtml(p) {
+  const t = p.timing;
+  if (!t) return "";
+  const at = esc(fmtTime(p.scanned_at));
+  return t.kind === "after-open"
+    ? `<span class="time-tag">after open</span> Scanned at ${at}, ${t.minutes_after_open} min after the open: part of the day was already known, so it is judged on SPY's move after the scan.`
+    : `<span class="time-tag">before open</span> Scanned at ${at}, before the open – a true forecast.`;
+}
+function inputGradesHtml(p) {  // was each input right? (only inputs that took a side get a ✓ or ✗)
+  const g = p.component_grades || {};
+  const keys = Object.keys(g);
+  if (!keys.length) return "";
+  const names = Object.fromEntries((state.hist?.categories || []).map((c) => [`cat:${c.key}`, c.name]));
+  (state.hist?.tech_parts || []).forEach((c) => { names[`part:${c.key}`] = c.name; });
+  Object.assign(names, { news: "News score", tech: "SPY technicals (as used)", "chart:1d": "1 Day chart", "chart:5d": "1 Week chart", "chart:120": "120 Sessions chart" });
+  const cell = (k) => {
+    const x = g[k];
+    const mark = !x.side ? `<span class="muted small">no call</span>` : `<span class="hit ${x.hit ? "yes" : "no"}">${x.hit ? "✓" : "✗"}</span>`;
+    return `<tr><td>${esc(names[k] || k)}</td><td class="${tone(x.score)}-text">${signed(x.score)}</td><td>${mark}</td></tr>`;
+  };
+  const right = keys.filter((k) => g[k].side && g[k].hit).length, sides = keys.filter((k) => g[k].side).length;
+  return `<details class="comp-why"><summary>How each input did (${right} of ${sides} that took a side were right)</summary>
+    <table class="weights input-grades">${keys.map(cell).join("")}</table></details>`;
+}
+function laterNewsHtml(p, names) {  // headlines out after the scan: news this prediction couldn't have seen
+  const n = p.later_news || [];
+  if (!n.length) return "";
+  const item = (x) => `<li><span class="muted small">${esc(fmtTime(x.published))} · ${esc(names[x.category] || x.category)}</span> ${esc(x.title)}</li>`;
+  const pre = n.filter((x) => x.phase === "before-open"), ses = n.filter((x) => x.phase === "session");
+  return `<h4>News after the scan</h4><p class="muted small">Found by quick updates – the prediction couldn't have known these.</p>
+    ${pre.length ? `<div class="muted small">Before the open</div><ul>${pre.map(item).join("")}</ul>` : ""}
+    ${ses.length ? `<div class="muted small">During the session</div><ul>${ses.map(item).join("")}</ul>` : ""}`;
+}
+
 function openPrediction(p, anchor) {
   const names = Object.fromEntries((state.hist?.categories || []).map((c) => [c.key, c.name]));
   const o = p.outcome;
@@ -1120,18 +1201,23 @@ function openPrediction(p, anchor) {
     ${p.chart_mix ? `<div class="muted small">Technicals = learned chart mix: ${esc(["1d", "5d", "120"].filter((s) => p.chart_mix[s] != null)
       .map((s) => `${FRAME_INFO[s].name} ${signed(s === "120" ? p.tech_score : p.tech_frames?.[s]?.score)} × ${Math.round(p.chart_mix[s] * 100)}%`).join(" · "))}</div>` : ""}
     ${p.horizon && !(!o && p.preview) ? `<div class="muted small">Graded as ${esc(horizonText(p))}.</div>` : ""}
+    <div class="muted small">${timingHtml(p)}</div>
     <h4>${o || !p.preview ? "What actually happened" : "So far"}</h4>
     ${o ? `<p>${o.horizon === "0dte" ? `SPY went from the ${fmt(o.prev_close, 2)} open to a ${fmt(o.close, 2)} close`
       : o.days > 1 ? `Over the 5 trading days to ${esc(shortDate(o.end_date))} SPY went from ${fmt(o.prev_close, 2)} to ${fmt(o.close, 2)}`
       : `SPY closed at ${fmt(o.close, 2)}`} (${o.return_pct >= 0 ? "+" : ""}${fmt(o.return_pct, 2)}%), an actual score of
        <strong class="${tone(o.actual_score)}-text">${signed(o.actual_score)} ${esc(o.actual_label)}</strong>.
-       Error ${signed(o.error)} · <span class="hit ${o.direction_hit ? "yes" : "no"}">${o.direction_hit ? "✓ right call" : "✗ wrong call"}</span></p>`
+       Error ${signed(o.error)} · <span class="hit ${o.direction_hit ? "yes" : "no"}">${o.direction_hit ? "✓ right call" : "✗ wrong call"}</span></p>
+       ${o.after_scan && Math.abs(o.after_scan.known_pct) >= 0.05 ? `<p class="muted small">SPY had already moved ${o.after_scan.known_pct >= 0 ? "+" : ""}${fmt(o.after_scan.known_pct, 2)}% by the time of the scan (a reaction, not a prediction). After the scan SPY went ${o.after_scan.return_pct >= 0 ? "+" : ""}${fmt(o.after_scan.return_pct, 2)}% (actual ${signed(o.after_scan.actual_score)}) – that is what the learning and the input report judge.</p>` : ""}`
       : p.preview ? `<p class="muted small"><span class="live-tag">so far</span> Not graded yet – this is where it stands right now.</p>${previewHtml(p, true)}`
       : `<p class="muted">Not graded yet – waiting for ${horizonDays(p) > 1 ? "the close 5 trading days on" : "the close on this day"}.</p>`}
+    ${inputGradesHtml(p)}
+    ${laterNewsHtml(p, names)}
     <h4>SPY technicals at the time</h4>
     <div id="predFrames" data-date="${esc(p.target_date)}">${techFramesHtml(p, "120")}</div>
     <h4>News category scores at the time</h4>
-    <table class="kv">${p.categories.map((c) => `<tr><td>${esc(names[c.key] || c.key)}<div class="muted small">${esc(c.headline || "")}</div></td>
+    <table class="kv">${p.categories.map((c) => `<tr><td>${esc(names[c.key] || c.key)}<div class="muted small">${esc(c.headline || "")}</div>
+      ${c.news_times?.after_open ? `<div class="muted small">${c.news_times.after_open} of ${c.news_times.count} headlines came out after the open</div>` : ""}</td>
       <td><strong class="${tone(c.score)}-text">${signed(c.score)}</strong></td></tr>`).join("")}</table>
     ${p.adjustments ? `<h4>What the model learned</h4>${p.adjustments.length
       ? `<ul>${p.adjustments.map((a) => `<li>${esc(a.text)}</li>`).join("")}</ul>` : `<p class="muted">No meaningful changes.</p>`}` : ""}

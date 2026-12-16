@@ -116,6 +116,24 @@ A local model can't browse the web, so the app gathers the headlines itself (up 
    learns its own mix from the predictions graded its way. Score History's learned-weights card
    shows all three mixes and marks the one in use.
 
+**Prediction or reaction?** Each prediction records when it was made: **before the open** (a true
+forecast) or **after the open** (tagged "after open" in the table). Whatever SPY had already moved by
+the time of the scan (the overnight gap seen in the pre-market price, or the morning for a late
+scan) was a reaction, not a prediction, so the learning judges each prediction on SPY's move **after
+the scan**. The pop-up shows both. The scan also keeps when each headline was published, and quick
+updates log headlines that came out after the scan ("News after the scan": before the open or during
+the session), news the prediction couldn't have known. Keep quick updates on during the day for this.
+
+**Which inputs actually predict SPY:** every news category, the news score, the technical score, each
+chart (1 Day, 1 Week, 120 Sessions) and each chart part is graded on its own. An input that scored at
+least 20 from zero "made a call", which is right if SPY then moved that way after the scan. The card
+shows each input's calls, how many were right, its correlation with the move (−1 to +1), the weight
+the learning has given it, and a verdict: **predictive** (10+ calls, 55%+ right), **misleading** (45%
+or less), **no clear edge**, or **too few days**. It also compares predictions made before and after
+the open. Each prediction's pop-up has "How each input did" for that day. The learning already uses
+this: an input whose scores don't line up with what SPY does gets its multiplier lowered over time,
+and one that keeps calling it right counts for more.
+
 **What Actual, Error and Call mean:** Actual is SPY's move over the prediction's grading window
 (see "What I trade" above; for 1–2 DTE, from the previous close to that day's 4:00 PM close), in
 VIX-expected moves (one expected move = 40 points). Error is

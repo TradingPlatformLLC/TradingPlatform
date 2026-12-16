@@ -193,3 +193,19 @@ def test_week_view_is_described_as_a_week():
                                      "alignment": {"status": "confirmed", "text": "both up"}},
                          "bias": {"bias": "Neutral", "confidence": 6, "idea": "Wait.", "cautions": []}}}
     assert "overall WEEK score" in chat.snapshot(d, None, "dashboard", "", "5d")
+
+
+def test_ai_sees_timing_input_grades_and_later_news():
+    p = {"target_date": "2026-12-15", "scanned_at": "2026-12-15T11:00:00-05:00", "overall": -30, "label": "Bearish",
+         "news_score": -40, "tech_score": -10, "categories": [],
+         "timing": {"kind": "after-open", "minutes_after_open": 90, "session_left": 0.77},
+         "outcome": {"close": 582, "prev_close": 600, "return_pct": -3.0, "actual_score": -100, "actual_label": "x",
+                     "error": -70, "direction_hit": True,
+                     "after_scan": {"from": 588, "return_pct": -1.02, "actual_score": -46, "known_pct": -2.0,
+                                    "session_left": 0.77}},
+         "component_grades": {"cat:geopolitics": {"score": -60, "side": True, "hit": True}},
+         "later_news": [{"category": "geopolitics", "title": "Midday shock", "published": "2026-12-15T12:00:00-05:00",
+                         "phase": "session"}]}
+    text = "\n".join(chat._prediction_detail(p, {}))
+    assert "90 min AFTER the open" in text and "move after the scan: -1.02%" in text
+    assert "cat:geopolitics -60 right" in text and "Midday shock" in text and "during the session" in text

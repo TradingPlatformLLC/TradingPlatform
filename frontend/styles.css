@@ -397,3 +397,14 @@ table.kv td:last-child { text-align: right; }
 @media (max-width: 720px) { .chart-grades { grid-template-columns: 1fr; } }
 .period-bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 14px; }
 .alignment.unconfirmed { border-left: 3px solid var(--accent); }
+
+/* Which inputs predict SPY */
+.inputs-card { margin-bottom: 16px; }
+.inputs-card p { margin: 2px 0 8px; }
+.inputs-table .grp td { color: var(--text-secondary); font-size: 11px; text-transform: uppercase; font-weight: 600; padding-top: 12px; }
+.verdict-chip { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 12px; border: 1px solid var(--border); }
+.verdict-chip.predictive { color: var(--bull, #22c55e); border-color: currentColor; }
+.verdict-chip.misleading { color: var(--bear, #ef4444); border-color: currentColor; }
+.verdict-chip.quiet { color: var(--text-secondary); }
+.time-tag { display: inline-block; font-size: 11px; padding: 0 6px; border-radius: 999px; border: 1px solid var(--border); color: var(--text-secondary); margin-left: 4px; }
+.input-grades td { padding: 4px 4px; }

@@ -102,6 +102,7 @@ def demo_learning_history(days: int = 250, seed: int = 3):
     tech_hidden = {"momentum": 1.6, "volatility": 0.4}
     tech_weights = {"trend": 0.30, "momentum": 0.20, "short_term": 0.15, "support_resistance": 0.20, "volatility": 0.15}
     rng = np.random.default_rng(seed)
+    trng = np.random.default_rng(seed + 1000)  # scan timing and later news (kept apart so the market is unchanged)
     model = learning.default_model()
     model["log"] = []
     preds, price = [], 480.0
@@ -140,7 +141,12 @@ def demo_learning_history(days: int = 250, seed: int = 3):
                   "5d": round(float(np.clip(0.3 * day_noise + rng.normal(0, 40), -100, 100)), 1)}
         news, overall = learning.predict(cats, tech, model, comps, frames, "1-2dte")
         scores = learning.chart_scores(comps, tech, model, frames)
-        rec = {"target_date": day.isoformat(), "scanned_at": f"{day.isoformat()}T08:45:00-05:00",
+        # About 1 day in 6 the scan only ran mid-morning, after SPY had already made part of its move.
+        late = trng.random() < 0.17
+        at_scan = prev * (1 + 0.4 * ret / 100) if late else prev
+        rec = {"target_date": day.isoformat(),
+               "scanned_at": datetime.combine(day, datetime.min.time()).replace(
+                   hour=10 if late else 8, minute=40 if late else 45, tzinfo=ET).isoformat(),
                "categories": cats, "news_score": news, "tech_score": learning.tech_score(comps, tech, model),
                "tech_raw": tech, "tech_components": comps,
                "tech_indicators": {"rsi14": round(50 + comps[1]["score"] / 4, 1), "vix": round(16 - comps[4]["score"] / 10, 1)},
@@ -150,13 +156,24 @@ def demo_learning_history(days: int = 250, seed: int = 3):
                "chart_mix": {s_: round(w, 4) for s_, w in learning.mix_weights(model, scores, "1-2dte").items()},
                "horizon": "1-2dte",
                "overall": overall,
-               "label": learning.label_for(overall), "spy_at_scan": round(prev, 2), "expected_move_pct": round(em, 3),
+               "label": learning.label_for(overall), "spy_at_scan": round(at_scan, 2), "expected_move_pct": round(em, 3),
                "learned": True}
+        rec["timing"] = learning.scan_timing(rec)
         act = learning.actual_score(ret, em)
         rec["outcome"] = {"close": round(price, 2), "prev_close": round(prev, 2), "return_pct": round(ret, 2),
                           "actual_score": act, "actual_label": learning.label_for(act),
                           "error": round(act - overall, 1),
                           "direction_hit": (abs(act) < 20) if abs(overall) < 20 else ((overall > 0) == (ret > 0))}
+        after = learning._after_scan(rec, price, prev)
+        if late:  # pre-open scans saw no part of the move, so "after the scan" is the whole move
+            rec["outcome"]["after_scan"] = after
+        rec["component_grades"] = learning.component_grades(rec)
+        if trng.random() < 0.5:  # headlines that came out after the scan (quick updates log these)
+            k = trng.choice(list(_SAMPLE))
+            rec["later_news"] = [{"category": k, "title": f"Update: {_SAMPLE[k][2]}", "source": "Reuters", "url": "",
+                                  "published": datetime.combine(day, datetime.min.time()).replace(
+                                      hour=12, minute=20, tzinfo=ET).isoformat(),
+                                  "phase": "session"}]
         rec["adjustments"] = learning.learn(rec, model)
         preds.append(rec)
 

@@ -161,6 +161,37 @@ def target_day(now: datetime) -> date:
     return d
 
 
+SESSION_OPEN, SESSION_CLOSE = (9, 30), (16, 0)
+SESSION_MINUTES = 390
+
+
+def _session_time(day: str, hm: tuple[int, int]) -> datetime:
+    return datetime.combine(date.fromisoformat(day), datetime.min.time()).replace(hour=hm[0], minute=hm[1], tzinfo=ET)
+
+
+def scan_timing(rec: dict) -> dict:
+    """Was the prediction made before the target day's open (a true forecast) or after it (part of
+    the day was already known, so it is partly a reaction)? `session_left` is the share of the
+    session still ahead at scan time."""
+    try:
+        scanned = datetime.fromisoformat(rec["scanned_at"]).astimezone(ET)
+    except (KeyError, ValueError):
+        return {"kind": "pre-open", "minutes_after_open": None, "session_left": 1.0}
+    opened = _session_time(rec["target_date"], SESSION_OPEN)
+    if scanned < opened:
+        return {"kind": "pre-open", "minutes_after_open": None, "session_left": 1.0}
+    mins = (scanned - opened).total_seconds() / 60
+    return {"kind": "after-open", "minutes_after_open": round(mins),
+            "session_left": round(max(0.0, 1 - mins / SESSION_MINUTES), 3)}
+
+
+def _news_times(cat: dict, target_date: str) -> dict:
+    times = cat.get("published_times") or [s_["published"] for s_ in cat.get("sources") or [] if s_.get("published")]
+    opened = _session_time(target_date, SESSION_OPEN)
+    after = sum(1 for t in times if datetime.fromisoformat(t).astimezone(ET) >= opened)
+    return {"count": len(times), "after_open": after, "newest": max(times) if times else None}
+
+
 def made_on_target_day(p: dict) -> bool:
     try:
         return datetime.fromisoformat(p["scanned_at"]).astimezone(ET).date().isoformat() == p["target_date"]
@@ -211,7 +242,8 @@ def make_prediction(brief: dict, tech: dict, model: dict, now: datetime) -> dict
         "target_date": target_day(now).isoformat(),
         "scanned_at": now.isoformat(),
         "categories": [{"key": c["key"], "score": c["score"], "confidence": c["confidence"],
-                        "headline": c.get("headline", "")} for c in brief["categories"]],
+                        "headline": c.get("headline", ""),
+                        "news_times": _news_times(c, target_day(now).isoformat())} for c in brief["categories"]],
         "news_score": news,
         "tech_score": tech_score(comps, tech["score"], model),  # with learned weights, as used in the prediction
         "tech_raw": tech["score"],
@@ -231,6 +263,7 @@ def make_prediction(brief: dict, tech: dict, model: dict, now: datetime) -> dict
         "outcome": None,
         "learned": False,
     }
+    rec["timing"] = scan_timing(rec)
     return rec
 
 
@@ -275,10 +308,42 @@ def _outcome(rec: dict, close: float, start: float, end_date: str | None = None)
     else:
         hit = (pred > 0) == (ret > 0)
     # "prev_close" holds the starting price (the open for 0DTE), kept under that name for older screens.
-    return {"close": round(close, 2), "prev_close": round(start, 2), "return_pct": round(ret, 2),
-            "actual_score": act, "actual_label": label_for(act), "error": round(act - pred, 1),
-            "direction_hit": hit, "horizon": hz, "start": h["start"], "days": h["days"],
-            "end_date": end_date or rec["target_date"]}
+    out = {"close": round(close, 2), "prev_close": round(start, 2), "return_pct": round(ret, 2),
+           "actual_score": act, "actual_label": label_for(act), "error": round(act - pred, 1),
+           "direction_hit": hit, "horizon": hz, "start": h["start"], "days": h["days"],
+           "end_date": end_date or rec["target_date"]}
+    after = _after_scan(rec, close, start)
+    if after:
+        out["after_scan"] = after
+    return out
+
+
+def _after_scan(rec: dict, close: float, start: float) -> dict | None:
+    """The part of the move that was still unknown when the prediction was made: from SPY's price at
+    the scan to the end of the window. A scan before the open sees the overnight move in the
+    pre-market price; a scan during the session sees the morning. That part was a reaction, not a
+    prediction, so the learning and the input report judge the prediction on what came after it."""
+    at_scan = rec.get("spy_at_scan")
+    if not at_scan:
+        return None
+    t = scan_timing(rec)
+    h = HORIZONS[horizon_of(rec)]
+    # 0DTE from before the open: the trade starts at the open, so the open is the starting point.
+    base = start if (h["start"] == "open" and t["kind"] == "pre-open") else float(at_scan)
+    left = (h["days"] - 1) + t["session_left"]
+    em = (rec.get("expected_move_pct") or 1.0) * math.sqrt(max(left, 0.1))
+    ret = (close / base - 1) * 100
+    return {"from": round(base, 2), "return_pct": round(ret, 2), "actual_score": actual_score(ret, em),
+            "known_pct": round((base / start - 1) * 100, 2), "session_left": t["session_left"]}
+
+
+def judged_move(rec: dict) -> tuple[float, float] | None:
+    """(actual score, return %) the prediction is judged on: the move after the scan when known."""
+    oc = rec.get("outcome")
+    if not oc:
+        return None
+    a = oc.get("after_scan")
+    return (a["actual_score"], a["return_pct"]) if a else (oc["actual_score"], oc["return_pct"])
 
 
 def preview(rec: dict, spy: pd.DataFrame, quote: dict | None, model: dict, now: datetime | None = None) -> dict | None:
@@ -391,7 +456,8 @@ def learn(rec: dict, model: dict) -> list[dict]:
     news, pred = predict(rec["categories"], raw_tech, model, comps, frames, style)  # what today's model would say
     scores = chart_scores(comps, raw_tech, model, frames)
     tech = mixed_tech(scores, model, style)
-    err = out["actual_score"] - pred
+    target = (out.get("after_scan") or out)["actual_score"]  # what was still unknown at the scan
+    err = target - pred
     e = err / 100.0
     breakdown = scoring.news_breakdown(rec["categories"], model["multipliers"])
     damp = 0.75 if scoring.is_divergent(news, tech) else 1.0
@@ -437,7 +503,7 @@ def learn(rec: dict, model: dict) -> list[dict]:
                 "key": c["key"], "side": side, "old": round(old, 3), "new": round(new, 3),
                 "text": f"{name}: {direction} multiplier {old:.2f} → {new:.2f}. It scored {c['score']:+d} and "
                         f"SPY's day was {'more' if stronger else 'less'} {direction} than predicted "
-                        f"(predicted {pred:+.0f}, actual {out['actual_score']:+.0f}), so similar news will "
+                        f"(predicted {pred:+.0f}, actual {target:+.0f}), so similar news will "
                         f"count {'more' if stronger else 'less'} next time.",
             })
 
@@ -457,7 +523,7 @@ def learn(rec: dict, model: dict) -> list[dict]:
                 "key": f"tech:{key}", "side": side, "old": round(old, 3), "new": round(new, 3),
                 "text": f"Chart – {TECH_PARTS.get(key, key)}: {direction} multiplier {old:.2f} → {new:.2f}. It read "
                         f"{score:+.0f} and SPY's day was {'more' if stronger else 'less'} {direction} than predicted "
-                        f"(predicted {pred:+.0f}, actual {out['actual_score']:+.0f}), so this chart signal will "
+                        f"(predicted {pred:+.0f}, actual {target:+.0f}), so this chart signal will "
                         f"count {'more' if stronger else 'less'} next time.",
             })
 
@@ -494,10 +560,20 @@ def learn(rec: dict, model: dict) -> list[dict]:
                                 f"({'news' if new_news > blend['news'] else 'the chart'} was the better guide this time)."})
         blend["news"], blend["technicals"] = round(new_news, 4), round(1 - new_news, 4)
 
+    after = out.get("after_scan")
+    if after and (abs(after["known_pct"]) >= 0.1 or after["session_left"] < 1):
+        t = scan_timing(rec)
+        when = (f"{t['minutes_after_open']} minutes after the open" if t["kind"] == "after-open"
+                else "before the open")
+        changes.insert(0, {"key": "timing", "side": t["kind"], "old": None, "new": None,
+                           "text": f"Made {when}: SPY had already moved {after['known_pct']:+.2f}% by then, so this "
+                                   f"was judged on the {after['return_pct']:+.2f}% that came after the scan "
+                                   f"(actual {target:+.0f}), not on the whole move."})
+
     model["updates"] = model.get("updates", 0) + 1
     model["log"] = (model.get("log", []) + [{
-        "target_date": rec["target_date"], "predicted": pred, "actual": out["actual_score"],
-        "return_pct": out["return_pct"], "changes": changes,
+        "target_date": rec["target_date"], "predicted": pred, "actual": target,
+        "return_pct": (after or out)["return_pct"], "changes": changes,
     }])[-200:]
     return changes
 
@@ -525,6 +601,7 @@ def update(spy: pd.DataFrame, data_is_real: bool, now: datetime | None = None) -
         if outcome is None:
             continue
         rec["outcome"] = outcome
+        rec["component_grades"] = component_grades(rec)
         rec["adjustments"] = learn(rec, model)
         rec["learned"] = True
         n += 1
@@ -543,6 +620,130 @@ def reset() -> dict:
 
 # ---------------------------------------------------------------- reporting
 
+# ---------------------------------------------------------------- which inputs predict SPY
+
+SIDE_MIN = 20          # an input "took a side" when its score is at least this far from zero
+MIN_SIDES = 10         # days an input must take a side before it gets a verdict
+
+
+def input_scores(rec: dict) -> list[tuple[str, str, str, float]]:
+    """Every input that went into a prediction: (key, name, group, score)."""
+    out = [(f"cat:{c['key']}", CATEGORY_BY_KEY[c["key"]].name if c["key"] in CATEGORY_BY_KEY else c["key"],
+            "news", c["score"]) for c in rec.get("categories", [])]
+    out.append(("news", "News score (all categories)", "total", rec["news_score"]))
+    out.append(("tech", "SPY technicals (as used)", "total", rec.get("tech_mix_score", rec["tech_score"])))
+    for s_ in SPANS:
+        sc = chart_score(rec, s_)
+        if sc is not None:
+            out.append((f"chart:{s_}", f"{SPAN_NAMES[s_]} chart", "chart", sc))
+    for c in rec.get("tech_components") or []:
+        if c.get("key") in TECH_PARTS:
+            out.append((f"part:{c['key']}", f"{TECH_PARTS[c['key']]} (120 Sessions)", "part", c["score"]))
+    return out
+
+
+def component_grades(rec: dict) -> dict:
+    """Was each input right? An input that took a side (|score| >= 20) is right when SPY then moved
+    that way after the scan; an input near zero made no call, so it isn't graded."""
+    judged = judged_move(rec)
+    if not judged:
+        return {}
+    _, ret = judged
+    out = {}
+    for key, _, _, score in input_scores(rec):
+        side = abs(score) >= SIDE_MIN
+        out[key] = {"score": score, "side": side, "hit": ((score > 0) == (ret > 0)) if side and ret else None}
+    return out
+
+
+def _corr(xs: list[float], ys: list[float]) -> float | None:
+    if len(xs) < 5:
+        return None
+    mx, my = sum(xs) / len(xs), sum(ys) / len(ys)
+    sx = math.sqrt(sum((x - mx) ** 2 for x in xs))
+    sy = math.sqrt(sum((y - my) ** 2 for y in ys))
+    if sx == 0 or sy == 0:
+        return None
+    return round(sum((x - mx) * (y - my) for x, y in zip(xs, ys)) / (sx * sy), 2)
+
+
+def input_stats(preds: list[dict]) -> list[dict]:
+    """For every input: how often it took a side, how often SPY then went its way, and how closely its
+    score tracks the move after the scan (correlation, -1..1). This is what says which inputs
+    actually predict price, as opposed to describing the day after the fact."""
+    rows: dict[str, dict] = {}
+    for p in preds:
+        judged = judged_move(p)
+        if not judged:
+            continue
+        actual, ret = judged
+        grades = component_grades(p)
+        for key, name, group, score in input_scores(p):
+            r = rows.setdefault(key, {"key": key, "name": name, "group": group, "xs": [], "ys": [],
+                                      "sides": 0, "hits": 0, "bull": [], "bear": []})
+            r["xs"].append(score)
+            r["ys"].append(actual)
+            g = grades.get(key) or {}
+            if g.get("side"):
+                r["sides"] += 1
+                r["hits"] += 1 if g.get("hit") else 0
+                (r["bull"] if score > 0 else r["bear"]).append(actual)
+    out = []
+    for r in rows.values():
+        hit_rate = round(r["hits"] / r["sides"] * 100, 1) if r["sides"] else None
+        corr = _corr(r["xs"], r["ys"])
+        if r["sides"] < MIN_SIDES:
+            verdict = "too few days"
+        elif hit_rate >= 55 and (corr is None or corr > 0):
+            verdict = "predictive"
+        elif hit_rate <= 45 and (corr is None or corr < 0):
+            verdict = "misleading"
+        else:
+            verdict = "no clear edge"
+        avg = lambda v: round(sum(v) / len(v), 1) if v else None  # noqa: E731
+        out.append({"key": r["key"], "name": r["name"], "group": r["group"], "days": len(r["xs"]),
+                    "sides": r["sides"], "hits": r["hits"], "hit_rate": hit_rate, "corr": corr,
+                    "avg_when_bullish": avg(r["bull"]), "avg_when_bearish": avg(r["bear"]), "verdict": verdict})
+    order = {"total": 0, "news": 1, "chart": 2, "part": 3}
+    return sorted(out, key=lambda x: order.get(x["group"], 9))
+
+
+def log_later_news(watch: dict | None, now: datetime | None = None) -> int:
+    """Keep the headlines a quick update finds after today's prediction was made, marked as known
+    before the open or out during the session. They're news the prediction couldn't have seen."""
+    if not watch:
+        return 0
+    now = now or datetime.now(ET)
+    preds = storage.load(PRED_KEY, [])
+    rec = next((p for p in preds if p["target_date"] == now.date().isoformat() and not p.get("outcome")), None)
+    if not rec:
+        return 0
+    scanned = datetime.fromisoformat(rec["scanned_at"]).astimezone(ET)
+    opened = _session_time(rec["target_date"], SESSION_OPEN)
+    closed = _session_time(rec["target_date"], SESSION_CLOSE)
+    later = rec.setdefault("later_news", [])
+    seen = {" ".join(x["title"].lower().split()) for x in later}
+    added = 0
+    for key, c in (watch.get("categories") or {}).items():
+        for it in c.get("items") or []:
+            try:
+                t = datetime.fromisoformat(it["published"]).astimezone(ET)
+            except (KeyError, TypeError, ValueError):
+                continue
+            k = " ".join((it.get("title") or "").lower().split())
+            if t <= scanned or t >= closed or not k or k in seen:
+                continue
+            seen.add(k)
+            later.append({"category": key, "title": it["title"], "source": it.get("source"), "url": it.get("url"),
+                          "published": t.isoformat(), "phase": "before-open" if t < opened else "session"})
+            added += 1
+    if added:
+        later.sort(key=lambda x: x["published"])
+        rec["later_news"] = later[-60:]
+        storage.save(PRED_KEY, preds)
+    return added
+
+
 def stats(preds: list[dict]) -> dict:
     graded = [p for p in preds if p.get("outcome")]
 
@@ -555,7 +756,10 @@ def stats(preds: list[dict]) -> dict:
                 "direction_hits": hits}
 
     out = {"all": summarize(graded), "last20": summarize(graded[-20:]),
-           "pending": len(preds) - len(graded), "total": len(preds), "charts": chart_stats(preds)}
+           "pending": len(preds) - len(graded), "total": len(preds), "charts": chart_stats(preds),
+           "inputs": input_stats(graded),
+           "timing": {"pre_open": summarize([p for p in graded if scan_timing(p)["kind"] == "pre-open"]),
+                      "after_open": summarize([p for p in graded if scan_timing(p)["kind"] == "after-open"])}}
     if len(graded) >= 10:  # is the model improving? compare first and second half
         half = len(graded) // 2
         out["first_half"], out["second_half"] = summarize(graded[:half]), summarize(graded[half:])
@@ -604,6 +808,9 @@ def history_payload() -> dict:
     if spy is not None:
         preds = [{**p, "preview": preview(p, spy, quote, model)} if not p["outcome"] and p["target_date"] <= today else p
                  for p in preds]
+    # Timing and per-input grades for every prediction (worked out here for ones saved before these existed).
+    preds = [{**p, "timing": p.get("timing") or scan_timing(p),
+              "component_grades": p.get("component_grades") or component_grades(p)} for p in preds]
     return {"predictions": preds, "model": model, "stats": stats(preds),
             "categories": [{"key": c.key, "name": c.name} for c in CATEGORIES],
             "tech_parts": [{"key": k, "name": n} for k, n in TECH_PARTS.items()],
