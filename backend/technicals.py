@@ -90,6 +90,7 @@ class Component:
     weight: float
     detail: str
     key: str = ""  # stable id used by the learning (trend, momentum, short_term, support_resistance, volatility)
+    reasons: list[str] = field(default_factory=list)  # each rule that added or took away points, in plain words
 
 
 @dataclass
@@ -157,17 +158,32 @@ def analyze(df: pd.DataFrame, vix: pd.DataFrame | None = None) -> TechnicalRepor
     def has(col: str) -> bool:
         return not math.isnan(float(last[col]))
 
+    def pts(x: float) -> str:
+        return f"{x:+.0f} pts"
+
+    def total(reasons: list[str], raw: float, final: float) -> list[str]:
+        note = f"Total {raw:+.0f}" + (f", capped to {final:+.0f} (scores stay within -100..+100)"
+                                       if round(raw) != round(final) else "")
+        return reasons + [note]
+
     # --- 1. Trend: moving-average stack
-    trend_pts, trend_parts = 0.0, []
-    for col, pts in (("SMA20", 20), ("SMA50", 25), ("SMA200", 35)):
+    trend_pts, trend_parts, trend_why = 0.0, [], []
+    for col, p in (("SMA20", 20), ("SMA50", 25), ("SMA200", 35)):
         if has(col):
             above = price > last[col]
-            trend_pts += pts if above else -pts
+            trend_pts += p if above else -p
             trend_parts.append(f"{'above' if above else 'below'} {col} ({last[col]:.2f})")
+            trend_why.append(f"Price {price:.2f} is {'above' if above else 'below'} the {col} ({last[col]:.2f}): "
+                             f"{pts(p if above else -p)}")
+        else:
+            trend_why.append(f"{col}: not enough history yet, 0 pts")
     if has("SMA50") and has("SMA200"):
         golden = last["SMA50"] > last["SMA200"]
         trend_pts += 20 if golden else -20
         trend_parts.append("SMA50 > SMA200" if golden else "SMA50 < SMA200")
+        trend_why.append(f"SMA50 ({last['SMA50']:.2f}) is {'above' if golden else 'below'} the SMA200 "
+                         f"({last['SMA200']:.2f}) – {'golden' if golden else 'death'}-cross alignment: "
+                         f"{pts(20 if golden else -20)}")
         crossed_now = (prev["SMA50"] > prev["SMA200"]) != golden
         if crossed_now:
             sig("Golden cross (SMA50 crossed above SMA200)" if golden else "Death cross (SMA50 crossed below SMA200)",
@@ -179,6 +195,7 @@ def analyze(df: pd.DataFrame, vix: pd.DataFrame | None = None) -> TechnicalRepor
         sig("Crossed " + ("above" if price > last["SMA50"] else "below") + " the 50-day moving average",
             "bullish" if price > last["SMA50"] else "bearish")
     trend_score = _clamp(trend_pts)
+    trend_why = total(trend_why, trend_pts, trend_score)
 
     if trend_score >= 60:
         trend = "Strong uptrend"
@@ -194,26 +211,42 @@ def analyze(df: pd.DataFrame, vix: pd.DataFrame | None = None) -> TechnicalRepor
     # --- 2. Momentum: RSI + MACD
     r = float(last["RSI"])
     rsi_pts = _clamp((r - 50) * 2.5, -60, 60)  # 50 -> 0, 74 -> +60, 26 -> -60
+    mom_why = [f"RSI(14) is {r:.1f}: (RSI - 50) x 2.5, limited to ±60 = {pts(rsi_pts)}"]
     if r >= 70:
         sig(f"RSI overbought ({r:.0f}) – upside may be stretched", "neutral")
         rsi_pts = 30  # strong but stretched: cap the bullish contribution
+        mom_why[0] = f"RSI(14) is {r:.1f}, overbought (70+), so its bullish points are held to {pts(rsi_pts)}"
     elif r <= 30:
         sig(f"RSI oversold ({r:.0f}) – bounce risk for bears", "neutral")
         rsi_pts = -30
+        mom_why[0] = f"RSI(14) is {r:.1f}, oversold (30 or less), so its bearish points are held to {pts(rsi_pts)}"
     hist, prev_hist = float(last["MACDhist"]), float(prev["MACDhist"])
     macd_pts = 25 if hist > 0 else -25
+    mom_why.append(f"MACD histogram is {hist:+.3f} ({'above' if hist > 0 else 'below'} zero): {pts(macd_pts)}")
     macd_pts += 15 if hist > prev_hist else -15
+    mom_why.append(f"MACD histogram is {'rising' if hist > prev_hist else 'falling'} vs yesterday "
+                   f"({prev_hist:+.3f} -> {hist:+.3f}): {pts(15 if hist > prev_hist else -15)}")
     if (prev_hist <= 0 < hist) or (prev_hist >= 0 > hist):
         sig("MACD " + ("bullish" if hist > 0 else "bearish") + " crossover", "bullish" if hist > 0 else "bearish")
     momentum_score = _clamp(rsi_pts + macd_pts)
+    mom_why = total(mom_why, rsi_pts + macd_pts, momentum_score)
 
     # --- 3. Short-term: EMA9/21 and 5-day return
     st_pts = 0.0
-    st_pts += 30 if price > last["EMA9"] else -30
-    st_pts += 30 if last["EMA9"] > last["EMA21"] else -30
+    above9 = price > last["EMA9"]
+    st_pts += 30 if above9 else -30
+    st_why = [f"Price {price:.2f} is {'above' if above9 else 'below'} the EMA9 ({last['EMA9']:.2f}): "
+              f"{pts(30 if above9 else -30)}"]
+    up921 = last["EMA9"] > last["EMA21"]
+    st_pts += 30 if up921 else -30
+    st_why.append(f"EMA9 ({last['EMA9']:.2f}) is {'above' if up921 else 'below'} the EMA21 ({last['EMA21']:.2f}): "
+                  f"{pts(30 if up921 else -30)}")
     ret5 = (price / float(close.iloc[-6]) - 1) * 100 if len(close) > 6 else 0.0
-    st_pts += _clamp(ret5 * 15, -40, 40)
+    ret_pts = _clamp(ret5 * 15, -40, 40)
+    st_pts += ret_pts
+    st_why.append(f"5-day return is {ret5:+.2f}%: return x 15, limited to ±40 = {pts(ret_pts)}")
     short_term_score = _clamp(st_pts)
+    st_why = total(st_why, st_pts, short_term_score)
 
     # --- 4. Support / resistance
     supports, resistances = swing_levels(df)
@@ -226,7 +259,7 @@ def analyze(df: pd.DataFrame, vix: pd.DataFrame | None = None) -> TechnicalRepor
         "r2": round(pivot + (float(prev["High"]) - float(prev["Low"])), 2),
         "s2": round(pivot - (float(prev["High"]) - float(prev["Low"])), 2),
     }
-    sr_pts = 0.0
+    sr_pts, sr_why = 0.0, []
     atr_val = float(last["ATR"])
     # A level "broken" today: yesterday's close was on one side of it, today's on the other.
     prev_supports, prev_res = swing_levels(df.iloc[:-1])
@@ -235,36 +268,51 @@ def analyze(df: pd.DataFrame, vix: pd.DataFrame | None = None) -> TechnicalRepor
     if broken:
         major = max(broken, key=lambda lv: lv["touches"])
         sr_pts -= 50 + 10 * min(major["touches"], 3)
+        sr_why.append(f"Closed below support at {major['price']:.2f} (tested {major['touches']}x) that held "
+                      f"yesterday: {pts(-(50 + 10 * min(major['touches'], 3)))}")
         sig(f"Broke below support at {major['price']:.2f} ({major['touches']} touch"
             f"{'es' if major['touches'] > 1 else ''})", "bearish")
     if reclaimed:
         major = max(reclaimed, key=lambda lv: lv["touches"])
         sr_pts += 50 + 10 * min(major["touches"], 3)
+        sr_why.append(f"Broke out above resistance at {major['price']:.2f} (tested {major['touches']}x): "
+                      f"{pts(50 + 10 * min(major['touches'], 3))}")
         sig(f"Broke out above resistance at {major['price']:.2f}", "bullish")
     if price < prior_low:
         sr_pts -= 15
+        sr_why.append(f"Price {price:.2f} is below the prior-day low ({prior_low:.2f}): {pts(-15)}")
         sig(f"Trading below prior-day low ({prior_low:.2f})", "bearish")
     elif price > prior_high:
         sr_pts += 15
+        sr_why.append(f"Price {price:.2f} is above the prior-day high ({prior_high:.2f}): {pts(15)}")
         sig(f"Trading above prior-day high ({prior_high:.2f})", "bullish")
     # Room to run: distance to nearest levels in ATRs
     if supports and resistances and atr_val > 0:
         room_up = (resistances[0]["price"] - price) / atr_val
         room_down = (price - supports[0]["price"]) / atr_val
-        sr_pts += _clamp((room_up - room_down) * 8, -25, 25)
+        room_pts = _clamp((room_up - room_down) * 8, -25, 25)
+        sr_pts += room_pts
+        sr_why.append(f"Room to run: {room_up:.2f} ATR up to resistance {resistances[0]['price']:.2f} vs "
+                      f"{room_down:.2f} ATR down to support {supports[0]['price']:.2f} (ATR {atr_val:.2f}); "
+                      f"(up - down) x 8, limited to ±25 = {pts(room_pts)}")
     high_52w = float(df["High"].tail(252).max())
     low_52w = float(df["Low"].tail(252).min())
     if price >= high_52w * 0.995:
         sr_pts += 20
+        sr_why.append(f"At / near the 52-week high ({high_52w:.2f}): {pts(20)}")
         sig("At / near 52-week high", "bullish")
     if price <= low_52w * 1.005:
         sr_pts -= 20
+        sr_why.append(f"At / near the 52-week low ({low_52w:.2f}): {pts(-20)}")
         sig("At / near 52-week low", "bearish")
     sr_score = _clamp(sr_pts)
+    if not sr_why:
+        sr_why.append("No level was broken and price is inside the prior-day range: 0 pts")
+    sr_why = total(sr_why, sr_pts, sr_score)
 
     # --- 5. Volatility regime (VIX)
     vix_level = vix_change = None
-    vol_score, vol_detail = 0.0, "VIX data unavailable"
+    vol_score, vol_detail, vol_why = 0.0, "VIX data unavailable", ["No VIX data, so this part is left out (weight 0)"]
     if vix is not None and len(vix) >= 2:
         vix_level = float(vix["Close"].iloc[-1])
         vix_change = (vix_level / float(vix["Close"].iloc[-2]) - 1) * 100
@@ -279,6 +327,12 @@ def analyze(df: pd.DataFrame, vix: pd.DataFrame | None = None) -> TechnicalRepor
         else:
             base = -80
         vol_score = _clamp(base - vix_change * 3)
+        band = ("under 14" if vix_level < 14 else "14-18" if vix_level < 18 else "18-22" if vix_level < 22
+                else "22-28" if vix_level < 28 else "28 or more")
+        vol_why = [f"VIX level {vix_level:.2f} is in the {band} band: base {pts(base)} "
+                   "(under 14: +40, 14-18: +20, 18-22: -10, 22-28: -45, 28+: -80)",
+                   f"VIX changed {vix_change:+.1f}% from yesterday: -3 x change = {pts(-vix_change * 3)}"]
+        vol_why = total(vol_why, base - vix_change * 3, vol_score)
         vol_detail = f"VIX {vix_level:.2f} ({vix_change:+.1f}% d/d)"
         if vix_change >= 10:
             sig(f"VIX spiking {vix_change:+.1f}% – fear rising", "bearish")
@@ -288,16 +342,20 @@ def analyze(df: pd.DataFrame, vix: pd.DataFrame | None = None) -> TechnicalRepor
             sig(f"VIX elevated at {vix_level:.1f} – high-volatility regime", "bearish")
 
     components = [
-        Component("Trend (moving averages)", round(trend_score, 1), 0.30, "; ".join(trend_parts) or "n/a", "trend"),
+        Component("Trend (moving averages)", round(trend_score, 1), 0.30, "; ".join(trend_parts) or "n/a", "trend",
+                  trend_why),
         Component("Momentum (RSI / MACD)", round(momentum_score, 1), 0.20,
-                  f"RSI {r:.1f}; MACD hist {hist:+.3f} ({'rising' if hist > prev_hist else 'falling'})", "momentum"),
+                  f"RSI {r:.1f}; MACD hist {hist:+.3f} ({'rising' if hist > prev_hist else 'falling'})", "momentum",
+                  mom_why),
         Component("Short-term (EMA 9/21, 5-day)", round(short_term_score, 1), 0.15,
-                  f"EMA9 {last['EMA9']:.2f} / EMA21 {last['EMA21']:.2f}; 5-day {ret5:+.2f}%", "short_term"),
+                  f"EMA9 {last['EMA9']:.2f} / EMA21 {last['EMA21']:.2f}; 5-day {ret5:+.2f}%", "short_term",
+                  st_why),
         Component("Support / resistance", round(sr_score, 1), 0.20,
                   f"nearest support {supports[0]['price'] if supports else 'n/a'}, "
-                  f"nearest resistance {resistances[0]['price'] if resistances else 'n/a'}", "support_resistance"),
+                  f"nearest resistance {resistances[0]['price'] if resistances else 'n/a'}", "support_resistance",
+                  sr_why),
         Component("Volatility (VIX)", round(vol_score, 1), 0.15 if vix_level is not None else 0.0, vol_detail,
-                  "volatility"),
+                  "volatility", vol_why),
     ]
     total_w = sum(c.weight for c in components)
     score = round(_clamp(sum(c.score * c.weight for c in components) / total_w), 1)

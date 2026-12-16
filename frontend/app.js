@@ -255,7 +255,8 @@ function openCategory(c, anchor) {
     ${c.key_events?.length ? `<h4>Key developments</h4><ul>${c.key_events.map((k) => `<li>${esc(briefText(k))}</li>`).join("")}</ul>` : ""}
     <h4>Sources</h4>
     ${srcs ? `<div class="links">${srcs}</div>` : `<p class="muted small">No source links for this category${state.dash?.brief?.demo ? " in demo data" : ""}.</p>`}
-    ${newHeadlinesHtml(c.key)}`;
+    ${newHeadlinesHtml(c.key)}
+    <div class="bubble-ask"><button type="button" class="ask-btn" data-ask="${esc(`Why did you score ${c.name} ${signed(c.score)}?`)}">Ask AI why it scored ${signed(c.score)}</button></div>`;
   showModal(anchor);
 }
 
@@ -567,7 +568,11 @@ function renderSpy(t) {
       ${c.learned != null && Math.abs(c.learned - 1) >= 0.02 ? `<span class="learned-chip" title="Learned from the score history: this part's ${c.score > 0 ? "bullish" : "bearish"} readings count ×${fmt(c.learned, 2)}">learned ×${fmt(c.learned, 2)}</span>` : ""}</span>
       <strong class="${tone(c.score)}-text">${signed(c.score)}</strong></div>
       <div class="div-bar"><div class="mid"></div><div class="fill ${c.score >= 0 ? "pos" : "neg"}" style="width:${Math.abs(c.score) / 2}%"></div></div>
-      <div class="comp-detail">${esc(c.detail)}</div></div>`).join("");
+      <div class="comp-detail">${esc(c.detail)}</div>
+      <div class="comp-actions">
+        ${c.reasons?.length ? `<details class="comp-why"><summary>How it got ${signed(c.score)}</summary><ul>${c.reasons.map((r) => `<li>${esc(r)}</li>`).join("")}</ul></details>` : ""}
+        <button type="button" class="ask-btn" data-ask="${esc(`Why is ${c.name} at ${signed(c.score)}?`)}" title="Ask the AI to explain this score">Ask AI why</button>
+      </div></div>`).join("");
 
   $("signals").innerHTML = t.signals.map((s) =>
     `<li class="${esc(s.tone)}"><span class="tag ${s.tone === "bullish" ? "bull-text" : s.tone === "bearish" ? "bear-text" : "muted"}">${esc(s.tone)}</span>${esc(s.text)}</li>`).join("")
@@ -905,7 +910,8 @@ function openPrediction(p, anchor) {
     <table class="kv">${p.categories.map((c) => `<tr><td>${esc(names[c.key] || c.key)}<div class="muted small">${esc(c.headline || "")}</div></td>
       <td><strong class="${tone(c.score)}-text">${signed(c.score)}</strong></td></tr>`).join("")}</table>
     ${p.adjustments ? `<h4>What the model learned</h4>${p.adjustments.length
-      ? `<ul>${p.adjustments.map((a) => `<li>${esc(a.text)}</li>`).join("")}</ul>` : `<p class="muted">No meaningful changes.</p>`}` : ""}`;
+      ? `<ul>${p.adjustments.map((a) => `<li>${esc(a.text)}</li>`).join("")}</ul>` : `<p class="muted">No meaningful changes.</p>`}` : ""}
+    <div class="bubble-ask"><button type="button" class="ask-btn" data-ask="${esc(`Explain the prediction for ${p.target_date}: why was it ${signed(p.overall)}${o ? `, and why was it ${o.direction_hit ? "right" : "wrong"}` : ""}?`)}">Ask AI about this day</button></div>`;
   showModal(anchor);
 }
 document.addEventListener("click", (ev) => {
@@ -1117,3 +1123,169 @@ window.addEventListener("resize", () => {
   if (state.dash && document.querySelector(".tab.active").dataset.tab === "spy") renderPriceChart(false);
   if (state.hist) renderHistoryTab(state.hist);
 });
+
+/* ---------------- Ask AI chat ----------------
+   A panel in the corner for asking the local model why the app scored something. Each question is
+   sent with the conversation so far and the page you're on; the server adds a fresh snapshot of every
+   score and the exact rules behind it. The answer streams in as it's written. */
+const CHAT_KEY = "askAiChat";
+const PAGE_NAMES = { dashboard: "Dashboard", spy: "SPY Analysis", calendar: "Calendar", history: "Score History" };
+const chat = { messages: [], busy: false, abort: null };
+try { chat.messages = JSON.parse(localStorage.getItem(CHAT_KEY) || "[]").slice(-30); } catch { chat.messages = []; }
+const currentPage = () => document.querySelector(".tab.active")?.dataset.tab || "dashboard";
+const saveChat = () => localStorage.setItem(CHAT_KEY, JSON.stringify(chat.messages.slice(-30)));
+
+function chatMd(text) {  // safe markdown for answers: paragraphs, bullets, numbered lists, headings, bold, italics
+  const inline = (s) => s.replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>").replace(/(^|[\s(])[*_]([^*_\n]+?)[*_](?=[\s).,;:!?]|$)/g, "$1<em>$2</em>")
+    .replace(/`([^`]+)`/g, "<code>$1</code>");
+  const out = [];
+  let listTag = null;
+  const close = () => { if (listTag) { out.push(`</${listTag}>`); listTag = null; } };
+  for (const raw of esc(text).split("\n")) {
+    const line = raw.trimEnd();
+    const bullet = line.match(/^\s*[-*•]\s+(.*)/), num = line.match(/^\s*\d+[.)]\s+(.*)/), head = line.match(/^#{1,6}\s+(.*)/);
+    if (bullet || num) {
+      const tag = bullet ? "ul" : "ol";
+      if (listTag !== tag) { close(); out.push(`<${tag}>`); listTag = tag; }
+      out.push(`<li>${inline((bullet || num)[1])}</li>`);
+    } else if (head) { close(); out.push(`<p class="chat-h">${inline(head[1])}</p>`); }
+    else if (!line.trim()) close();
+    else { close(); out.push(`<p>${inline(line)}</p>`); }
+  }
+  close();
+  return out.join("");
+}
+
+function chatSuggestions() {
+  const t = state.dash?.technicals, page = currentPage();
+  const s = [];
+  if (page === "spy" && t) {
+    const big = [...t.components].sort((a, b) => Math.abs(b.score) - Math.abs(a.score))[0];
+    if (big) s.push(`Why is ${big.name} at ${signed(big.score)}?`);
+    s.push("What would need to change for the technical score to turn bullish?");
+    s.push("Which support and resistance levels matter most today?");
+  } else if (page === "history") {
+    s.push("How accurate have the predictions been, and is it improving?");
+    s.push("What has the learning changed so far, and why?");
+  } else if (page === "calendar") {
+    s.push("Which upcoming events could move SPY the most?");
+  } else {
+    s.push(`Why is the overall day score ${state.dash ? signed(state.dash.overall.score) : ""}?`);
+    const cats = state.dash?.brief?.categories || [];
+    const big = [...cats].sort((a, b) => Math.abs(b.score) - Math.abs(a.score))[0];
+    if (big) s.push(`Why did you score ${big.name} ${signed(big.score)}?`);
+    s.push("Do the news and the chart agree today?");
+  }
+  return s;
+}
+
+function renderChat() {
+  const log = $("chatLog");
+  $("chatSub").textContent = `Ollama · sees your ${PAGE_NAMES[currentPage()]} page`;
+  if (!chat.messages.length) {
+    log.innerHTML = `<div class="chat-empty">
+      <p>Ask why the app scored something – a news category, a chart part, the day score or a past prediction.
+      The AI sees every score on screen and the exact rules behind the chart numbers.</p>
+      <div class="chat-suggest">${chatSuggestions().map((q) => `<button type="button" data-q="${esc(q)}">${esc(q)}</button>`).join("")}</div></div>`;
+    return;
+  }
+  log.innerHTML = chat.messages.map((m, i) => {
+    if (m.role === "user") return `<div class="msg user">${esc(m.content).replace(/\n/g, "<br>")}</div>`;
+    const last = i === chat.messages.length - 1;
+    const body = m.content ? chatMd(m.content) : "";
+    const status = m.error ? `<div class="msg-error">${esc(m.error)}</div>`
+      : last && chat.busy && !m.content ? `<div class="typing">${m.thinking ? "Thinking it through" : "Reading the scores"}<span>.</span><span>.</span><span>.</span></div>` : "";
+    return `<div class="msg ai">${body}${status}</div>`;
+  }).join("");
+  log.scrollTop = log.scrollHeight;
+}
+
+function setChatBusy(busy) {
+  chat.busy = busy;
+  $("chatSend").textContent = busy ? "Stop" : "Send";
+  $("chatSend").classList.toggle("stop", busy);
+}
+
+function openChat(question) {
+  $("chatPanel").hidden = false;
+  $("chatFab").classList.add("open");
+  if (!$("modal").hidden) closeModal();
+  renderChat();
+  if (question) askAi(question);
+  else $("chatInput").focus();
+}
+function closeChat() { $("chatPanel").hidden = true; $("chatFab").classList.remove("open"); }
+
+async function askAi(question) {
+  question = question.trim();
+  if (!question || chat.busy) return;
+  chat.messages.push({ role: "user", content: question });
+  const answer = { role: "assistant", content: "" };
+  chat.messages.push(answer);
+  setChatBusy(true);
+  renderChat();
+  chat.abort = new AbortController();
+  try {
+    const r = await fetch("/api/chat", {
+      method: "POST", headers: { "Content-Type": "application/json" }, signal: chat.abort.signal,
+      body: JSON.stringify({ page: currentPage(),
+        messages: chat.messages.slice(0, -1).filter((m) => m.content && !m.error).slice(-12)
+          .map(({ role, content }) => ({ role, content })) }),
+    });
+    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || r.statusText);
+    const reader = r.body.getReader(), dec = new TextDecoder();
+    let buf = "", lastDraw = 0;
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true });
+      let nl;
+      while ((nl = buf.indexOf("\n")) >= 0) {
+        const line = buf.slice(0, nl); buf = buf.slice(nl + 1);
+        if (!line.trim()) continue;
+        const ev = JSON.parse(line);
+        if (ev.type === "thinking") answer.thinking = true;
+        else if (ev.type === "text") answer.content += ev.text;
+        else if (ev.type === "error") answer.error = ev.message;
+      }
+      if (Date.now() - lastDraw > 60) { renderChat(); lastDraw = Date.now(); }
+    }
+    if (!answer.content && !answer.error) answer.error = "No answer came back. Try asking again.";
+  } catch (e) {
+    if (e.name === "AbortError") { if (!answer.content) answer.error = "Stopped."; else answer.content += " …"; }
+    else answer.error = `Couldn't reach the app: ${e.message}`;
+  } finally {
+    delete answer.thinking;
+    chat.abort = null;
+    setChatBusy(false);
+    saveChat();
+    renderChat();
+  }
+}
+
+$("chatFab").onclick = () => ($("chatPanel").hidden ? openChat() : closeChat());
+$("chatClose").onclick = closeChat;
+$("chatNew").onclick = () => { if (chat.abort) chat.abort.abort(); chat.messages = []; saveChat(); renderChat(); $("chatInput").focus(); };
+$("chatForm").addEventListener("submit", (ev) => {
+  ev.preventDefault();
+  if (chat.busy) { chat.abort?.abort(); return; }
+  const q = $("chatInput").value;
+  $("chatInput").value = ""; $("chatInput").style.height = "";
+  askAi(q);
+});
+$("chatInput").addEventListener("keydown", (ev) => {
+  if (ev.key === "Enter" && !ev.shiftKey) { ev.preventDefault(); $("chatForm").requestSubmit(); }
+});
+$("chatInput").addEventListener("input", () => {
+  const el = $("chatInput"); el.style.height = ""; el.style.height = `${Math.min(el.scrollHeight, 120)}px`;
+});
+$("chatLog").addEventListener("click", (ev) => { const b = ev.target.closest("[data-q]"); if (b) askAi(b.dataset.q); });
+document.addEventListener("keydown", (ev) => { if (ev.key === "Escape" && !$("chatPanel").hidden && $("modal").hidden) closeChat(); });
+// "Ask AI why" buttons anywhere on the page carry their question in data-ask.
+document.addEventListener("click", (ev) => {
+  const b = ev.target.closest("[data-ask]");
+  if (!b) return;
+  ev.stopPropagation();
+  openChat(b.dataset.ask);
+}, true);
+document.querySelectorAll(".tab").forEach((b) => b.addEventListener("click", () => { if (!$("chatPanel").hidden && !chat.messages.length) renderChat(); }));

@@ -1,0 +1,294 @@
+"""The "Ask AI" chat: answer questions about the app's scores with the local Ollama model.
+
+Every question is sent with a fresh snapshot of what the app currently shows (scores, the news
+model's own reasoning, the exact rule-by-rule points behind each SPY chart part, learned weights,
+recent graded predictions) plus how each number is calculated, so the model explains the real
+numbers instead of guessing.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import re
+from datetime import datetime
+from typing import AsyncIterator
+
+from .categories import CATEGORIES
+from .config import settings
+from .news_agent import SCORING_RUBRIC
+
+log = logging.getLogger(__name__)
+
+PAGES = {"dashboard": "Dashboard", "spy": "SPY Analysis", "calendar": "Calendar", "history": "Score History"}
+MAX_TURNS = 12          # earlier messages are dropped so the conversation fits in the model's memory
+MAX_MESSAGE_CHARS = 4000
+CHAT_CTX = 16384        # the snapshot is ~3-5k tokens; leave room for thinking and the answer
+CHAT_MAX_TOKENS = 4096
+
+HOW_SCORES_WORK = f"""HOW THE APP'S NUMBERS ARE MADE (use this to explain; never contradict it)
+
+1. News category scores (-100..+100, plus a 0-1 confidence): written by YOU, the local model, during the
+   last full "morning scan". For each category you read the collected headlines and scored them with this
+   rubric. The saved headline, rationale and key events below are your own reasoning from that scan.
+{SCORING_RUBRIC}
+
+2. News score: each category score is first multiplied by its learned bullish (positive score) or bearish
+   (negative score) multiplier. Then: 70% of the average weighted by (category base weight x confidence),
+   plus 30% of the single most extreme category, so one big shock isn't averaged away.
+
+3. SPY technical score: NOT made by the AI. It is calculated by fixed code rules from daily SPY and VIX
+   data. Five parts, each -100..+100: Trend 30%, Momentum 20%, Short-term 15%, Support/resistance 20%,
+   Volatility (VIX) 15%. The snapshot lists every rule that added or removed points for each part.
+   The learned technical score multiplies each part by its learned bullish/bearish multiplier first.
+
+4. Overall day score = (news x news weight + technicals x technical weight) / total weight, using the
+   learned blend. If news and technicals point opposite ways (both at least 15 points), the result is
+   multiplied by 0.75 (a "divergent" day). Labels: 60+ Strong Bullish, 20..59 Bullish, -19..19 Neutral,
+   -59..-20 Bearish, -60 or lower Strong Bearish.
+
+5. Learning: after each trading day's close, the prediction is graded against SPY's real close-to-close
+   move, measured in VIX-expected moves (1 expected move = 40 points, 2.5 = 100). Each news category and
+   each chart part has separate bullish and bearish multipliers (x0.3..x3, start x1) nudged a little each
+   day toward what would have predicted better; the news-vs-technicals blend shifts toward whichever side
+   pointed the right way. Multipliers drift slowly back to x1 without new evidence.
+
+6. Quick updates (no AI) refresh SPY prices, the calendar and new headlines between full scans. New
+   headlines since the last scan are NOT yet reflected in the category scores until the next full scan.
+"""
+
+SYSTEM = """You are the assistant built into "SPY Options Desk", a personal app that helps one trader make
+SPY-only options decisions. The trader is not technical. Answer their questions about why the app shows
+the scores and signals it does.
+
+Rules:
+- Base every answer on the APP SNAPSHOT and HOW THE APP'S NUMBERS ARE MADE below. Quote the actual numbers
+  (for example "price 345.95 is below the EMA9 at 350.25, which is -30 points").
+- For a SPY chart part, walk through its listed rules and show how the points add up to the score. Make clear
+  these come from fixed formulas, not AI judgement.
+- For a news category, explain using the saved headline, rationale and key events from the scan (your own
+  earlier reasoning). If the headlines were thin, say so.
+- If something isn't in the snapshot, say you don't have it. Never invent news, prices or numbers.
+- You may say whether a reading looks stretched or what would change it (e.g. "a close back above the EMA9
+  would turn that -30 into +30"), but don't promise outcomes. This is decision support, not financial advice.
+- Plain English, short paragraphs or bullets, no jargon without a quick explanation. Keep answers brief
+  (usually under 200 words) unless asked for more. Times are US Eastern (ET) unless stated.
+"""
+
+
+def _n(x, d=2):
+    return "n/a" if x is None else f"{x:.{d}f}"
+
+
+def _signed(x):
+    return "n/a" if x is None else f"{x:+.0f}"
+
+
+def _mult_text(m: dict) -> str:
+    return f"bearish x{m.get('neg', 1):.2f}, bullish x{m.get('pos', 1):.2f}"
+
+
+def _prediction_detail(p: dict, names: dict) -> list[str]:
+    """Everything saved about one day's prediction, for questions about a specific date."""
+    oc = p.get("outcome")
+    out = [f"### Prediction for {p['target_date']} (scanned {p.get('scanned_at', '?')[:16]}): overall "
+           f"{_signed(p['overall'])} {p.get('label', '')}; news {_signed(p['news_score'])}, technicals "
+           f"{_signed(p['tech_score'])}" + (f" ({_signed(p['tech_raw'])} before learned weights)"
+                                             if p.get("tech_raw") is not None else "")
+           + (f"; SPY at scan {p['spy_at_scan']}" if p.get("spy_at_scan") else "")]
+    out.append("Result: " + (f"SPY closed {oc['close']} ({oc['return_pct']:+.2f}%), actual score "
+                             f"{_signed(oc['actual_score'])} ({oc['actual_label']}), error {_signed(oc['error'])}, "
+                             f"{'right call' if oc['direction_hit'] else 'wrong call'}" if oc else "not graded yet"))
+    for c in p.get("tech_components") or []:
+        why = "; ".join(c.get("reasons") or []) or c.get("detail", "")
+        out.append(f"- Chart part {c['name']}: {_signed(c['score'])} (weight {c['weight'] * 100:.0f}%)"
+                   + (f". {why}" if why else ""))
+    if not p.get("tech_components"):
+        out.append("- The chart-part breakdown wasn't saved for this day.")
+    if p.get("tech_indicators"):
+        out.append("Indicators then: " + ", ".join(f"{k} {v}" for k, v in p["tech_indicators"].items() if v is not None))
+    for c in p.get("categories", []):
+        out.append(f"- News {names.get(c['key'], c['key'])}: {_signed(c['score'])} (confidence "
+                   f"{c.get('confidence', 0):.1f}) – {c.get('headline', '')}")
+    for a in p.get("adjustments") or []:
+        out.append(f"- Learned afterwards: {a.get('text', '')}")
+    return out
+
+
+def snapshot(dash: dict, history: dict | None, page: str, asked: str = "") -> str:
+    """Everything the app is showing, as compact text for the model."""
+    o, t, brief = dash["overall"], dash["technicals"], dash.get("brief")
+    now = datetime.fromisoformat(dash["as_of"])
+    out = [f"APP SNAPSHOT – {now:%A %B %d, %Y %I:%M %p} ET. The trader is looking at the "
+           f"{PAGES.get(page, 'Dashboard')} page." + (" DEMO MODE: all data is sample data." if dash.get("demo_mode") else "")]
+
+    out.append(f"\n## Overall day score {_signed(o['score'])} ({o['label']})\n"
+               f"News score {_signed(o['news_score'])} x weight {o['weights']['news']:.2f}; technical score "
+               f"{_signed(o['technical_score'])} x weight {o['weights']['technicals']:.2f} "
+               f"(learned blend after {o.get('learning_updates', 0)} graded days). "
+               f"Alignment: {o['alignment']['status']} – {o['alignment']['text']}")
+    b = dash.get("bias") or {}
+    if b:
+        out.append(f"Trade bias shown: {b.get('bias')} (confidence {b.get('confidence')}%). Idea: {b.get('idea')} "
+                   + " ".join(b.get("cautions") or []))
+
+    # --- news
+    if brief:
+        model_cats = (history or {}).get("model", {}).get("multipliers", {})
+        out.append(f"\n## News (full AI scan at {datetime.fromisoformat(brief['generated_at']):%a %b %d %I:%M %p} ET"
+                   + (", NOT from today" if dash.get("brief_stale") else "") + ")")
+        for c in brief.get("categories", []):
+            line = (f"### {c['name']} [{c['key']}]: {_signed(c['score'])}, confidence {c.get('confidence', 0):.1f}"
+                    + (f", from {c['headline_count']} headlines" if c.get("headline_count") is not None else "")
+                    + (f"; learned {_mult_text(model_cats[c['key']])}" if c["key"] in model_cats else ""))
+            out.append(line)
+            out.append(f"Headline: {c.get('headline', '')}\nRationale: {c.get('rationale', '')}")
+            if c.get("key_events"):
+                out.append("Key events: " + " | ".join(c["key_events"][:5]))
+            if c.get("sources"):
+                out.append("Source articles: " + " | ".join(s["title"] for s in c["sources"][:5]))
+        if brief.get("summary"):
+            out.append("Daily summary you wrote: " + brief["summary"].replace("\n\n", " ")[:1500])
+        if brief.get("watch_today"):
+            out.append("Watch today: " + "; ".join(brief["watch_today"]))
+        if brief.get("risks"):
+            out.append("Risks: " + "; ".join(brief["risks"]))
+    else:
+        out.append("\n## News: no full scan has been run yet, so there are no category scores.")
+    watch = dash.get("news_watch") or {}
+    fresh = [(v["name"], i["title"]) for v in (watch.get("categories") or {}).values() for i in v.get("items", [])[:3]]
+    if fresh:
+        out.append("New headlines found by quick updates since that scan (not scored yet): "
+                   + " | ".join(f"{n}: {ti}" for n, ti in fresh[:12]))
+
+    # --- technicals
+    ind, lv, q = t["indicators"], t["levels"], t.get("quote") or {}
+    out.append(f"\n## SPY technicals (fixed rules, daily bars; data: {t.get('data_source', '?')})\n"
+               f"SPY {t['price']} ({t['change_pct']:+.2f}% today). Trend: {t['trend']}. "
+               f"Technical score {_signed(t['score'])} ({t['label']})"
+               + (f"; {_signed(t['score_raw'])} before learned weights" if t.get("score_raw") is not None else ""))
+    if q.get("price"):
+        out.append(f"Latest live quote: {q.get('price')} ({q.get('session', '')})")
+    for c in t["components"]:
+        learned = c.get("learned", 1.0)
+        out.append(f"### {c['name']}: {_signed(c['score'])} (weight {c['weight'] * 100:.0f}%"
+                   + (f", learned multiplier x{learned:.2f} for this reading" if abs(learned - 1) >= 0.01 else "")
+                   + ")")
+        for r in c.get("reasons") or [c.get("detail", "")]:
+            out.append(f"- {r}")
+    out.append(f"Indicators: SMA20 {_n(ind['sma20'])}, SMA50 {_n(ind['sma50'])}, SMA200 {_n(ind['sma200'])}, "
+               f"EMA9 {_n(ind['ema9'])}, EMA21 {_n(ind['ema21'])}, RSI14 {_n(ind['rsi14'], 1)}, MACD {_n(ind['macd'])} "
+               f"/ signal {_n(ind['macd_signal'])} / hist {_n(ind['macd_hist'], 3)}, ATR14 {_n(ind['atr14'])}, "
+               f"VIX {_n(ind['vix'])} ({_n(ind['vix_change_pct'], 1)}% d/d)")
+    out.append(f"Levels: supports {[s['price'] for s in lv['supports'][:3]]}, resistances "
+               f"{[r['price'] for r in lv['resistances'][:3]]}, prior-day high/low {lv['prior_day_high']}/"
+               f"{lv['prior_day_low']}, pivot {lv['floor_pivots']['pivot']}, 52-week high/low "
+               f"{lv['high_52w']}/{lv['low_52w']}")
+    if t.get("expected_move"):
+        em = t["expected_move"]
+        out.append(f"VIX-implied expected move: ±{em['daily']} today ({em['daily_range'][0]}-{em['daily_range'][1]}), "
+                   f"±{em['weekly']} this week")
+    if t.get("signals"):
+        out.append("Signals: " + "; ".join(f"{s['text']} ({s['tone']})" for s in t["signals"]))
+
+    # --- calendar
+    ev = dash.get("events_today") or []
+    out.append("\n## Calendar today: " + ("; ".join(f"{e.get('time_et') or 'TBD'} {e['title']} ({e['importance']})"
+                                                   for e in ev[:10]) or "no events"))
+    up = dash.get("upcoming_high_impact") or []
+    if up:
+        out.append("Upcoming high-impact: " + "; ".join(f"{e['date']} {e.get('time_et') or ''} {e['title']}" for e in up))
+
+    # --- learning
+    if history:
+        m, st = history["model"], history.get("stats") or {}
+        out.append(f"\n## Learning ({m.get('updates', 0)} graded days)")
+        if st:
+            out.append("Accuracy stats: " + json.dumps(st, default=str)[:600])
+        tm = m.get("tech_multipliers", {})
+        if tm:
+            out.append("Chart part multipliers: " + "; ".join(f"{k} {_mult_text(v)}" for k, v in tm.items()))
+        names = {c.key: c.name for c in CATEGORIES}
+        moved = [f"{names.get(k, k)} {_mult_text(v)}" for k, v in m.get("multipliers", {}).items()]
+        if moved:
+            out.append("News category multipliers: " + "; ".join(moved))
+        graded = [p for p in history.get("predictions", []) if p.get("outcome")][-8 if page == "history" else -4:]
+        for p in graded:
+            oc = p["outcome"]
+            parts = ", ".join(f"{c['name'].split(' (')[0]} {_signed(c['score'])}" for c in p.get("tech_components") or [])
+            out.append(f"- {p['target_date']}: predicted {_signed(p['overall'])} (news {_signed(p['news_score'])}, "
+                       f"tech {_signed(p['tech_score'])}{'; ' + parts if parts else ''}) -> SPY {oc.get('return_pct', 0):+.2f}%, "
+                       f"actual score {_signed(oc.get('actual_score'))}, "
+                       f"{'right call' if oc.get('direction_hit') else 'wrong call'}")
+        # Full detail for any dates the trader mentioned (e.g. from "Ask AI about this day").
+        by_date = {p["target_date"]: p for p in history.get("predictions", [])}
+        for d in list(dict.fromkeys(re.findall(r"\d{4}-\d{2}-\d{2}", asked)))[:3]:
+            if d in by_date:
+                out += ["", *_prediction_detail(by_date[d], names)]
+            else:
+                out.append(f"(No saved prediction for {d}.)")
+    return "\n".join(out)
+
+
+def build_messages(context: str, messages: list[dict]) -> list[dict]:
+    convo = [{"role": m["role"], "content": str(m.get("content", ""))[:MAX_MESSAGE_CHARS]}
+             for m in messages if m.get("role") in ("user", "assistant") and m.get("content")]
+    convo = convo[-MAX_TURNS:]
+    while convo and convo[0]["role"] != "user":
+        convo.pop(0)
+    return [{"role": "system", "content": f"{SYSTEM}\n\n{HOW_SCORES_WORK}\n\n{context}"}] + convo
+
+
+async def stream_answer(messages: list[dict]) -> AsyncIterator[dict]:
+    """Yield {"type": "thinking"} while the model reasons, {"type": "text", "text"} for the answer,
+    then {"type": "done"} – or {"type": "error", "message"}."""
+    from . import llm
+
+    think = llm._think_value()
+    kwargs = dict(model=settings.ollama_model, messages=messages, stream=True, keep_alive="15m",
+                  options={"temperature": 0.3, "num_ctx": max(settings.ollama_num_ctx, CHAT_CTX),
+                           "num_predict": CHAT_MAX_TOKENS})
+    if think is not None:
+        kwargs["think"] = think
+    try:
+        try:
+            stream = await asyncio.wait_for(llm._client().chat(**kwargs), timeout=settings.ollama_timeout)
+        except Exception as exc:
+            if "think" not in kwargs or "think" not in str(exc).lower():
+                raise
+            kwargs.pop("think")  # this model doesn't take the thinking switch
+            stream = await asyncio.wait_for(llm._client().chat(**kwargs), timeout=settings.ollama_timeout)
+        said_thinking, wrote, cut_off = False, False, False
+        it = stream.__aiter__()
+        while True:
+            try:
+                part = await asyncio.wait_for(it.__anext__(), timeout=settings.ollama_timeout)
+            except StopAsyncIteration:
+                break
+            msg = part.message
+            if getattr(msg, "thinking", None) and not said_thinking:
+                said_thinking = True
+                yield {"type": "thinking"}
+            if msg.content:
+                wrote = True
+                yield {"type": "text", "text": msg.content}
+            if getattr(part, "done", False) and getattr(part, "done_reason", None) == "length":
+                cut_off = True
+        if cut_off:
+            yield {"type": "text", "text": ("\n\n_(The answer was cut off – it ran out of room. Ask a narrower "
+                                             "question, or turn AI thinking off in Settings for shorter answers.)_"
+                                             if wrote else "The model spent all its room thinking and didn't "
+                                             "answer. Try again, or turn AI thinking off in Settings.")}
+        yield {"type": "done"}
+    except asyncio.TimeoutError:
+        yield {"type": "error", "message": f"Ollama didn't answer within {settings.ollama_timeout:.0f} seconds. "
+                                            "If a full scan is running it may be busy – try again after it finishes."}
+    except Exception as exc:  # connection refused, model missing, ...
+        log.warning("chat failed: %s", exc)
+        text = str(exc)
+        if "connect" in text.lower() or "refused" in text.lower():
+            text = f"Can't reach Ollama at {settings.ollama_host}. Make sure the Ollama app is running."
+        elif "not found" in text.lower():
+            text = f"Ollama model '{settings.ollama_model}' isn't installed. Run: ollama pull {settings.ollama_model}"
+        yield {"type": "error", "message": text}

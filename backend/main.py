@@ -6,16 +6,17 @@ Run:  uvicorn backend.main:app --reload   then open http://localhost:8000
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from fastapi import FastAPI, HTTPException
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import calendar_service, learning, news_watch, scoring, storage, user_settings
+from . import calendar_service, chat, learning, news_watch, scoring, storage, user_settings
 from .config import FRONTEND_DIR, settings
 from .demo_data import sample_brief, sample_news_watch
 from .market_calendar import is_trading_day
@@ -419,6 +420,30 @@ async def quick_update_status():
 async def history():
     await asyncio.to_thread(grade_predictions)
     return await asyncio.to_thread(learning.history_payload)
+
+
+@app.post("/api/chat")
+async def ask(body: dict):
+    """Stream an answer from the local model as newline-separated JSON events."""
+    messages = body.get("messages") or []
+    if not isinstance(messages, list) or not any(m.get("role") == "user" for m in messages if isinstance(m, dict)):
+        raise HTTPException(400, "send at least one question")
+    page = body.get("page") if body.get("page") in chat.PAGES else "dashboard"
+    dash = await asyncio.to_thread(build_dashboard)
+    try:
+        hist = await asyncio.to_thread(learning.history_payload)
+    except Exception:
+        log.exception("chat: couldn't load the score history")
+        hist = None
+    messages = [m for m in messages if isinstance(m, dict)]
+    asked = " ".join(str(m.get("content", "")) for m in messages[-6:] if m.get("role") == "user")
+    convo = chat.build_messages(chat.snapshot(dash, hist, page, asked), messages)
+
+    async def events():
+        async for ev in chat.stream_answer(convo):
+            yield json.dumps(ev) + "\n"
+
+    return StreamingResponse(events(), media_type="application/x-ndjson", headers={"Cache-Control": "no-store"})
 
 
 @app.post("/api/learning/reset")
