@@ -32,7 +32,7 @@ earnings, OPEX and quad witching, market holidays and early closes.
 
 | Data | Source (all free, no keys) |
 |---|---|
-| SPY and VIX prices | Yahoo Finance via `yfinance`, refreshed every 5 minutes |
+| SPY and VIX prices | Yahoo Finance via `yfinance`: daily bars, with today kept current from 1-minute bars (pre-market and after-hours included). Refreshed every 5 minutes and on every quick update |
 | News headlines | Google News RSS searches (queries per category in `backend/categories.py`) and Yahoo Finance news for SPY, the index, VIX, oil, the 10-year yield and the mega-caps |
 | Mega-cap earnings dates | Yahoo Finance via `yfinance` |
 | This week's US economic releases, with forecast and previous values | the free Forex Factory weekly calendar feed (unofficial; it only covers the current week, so past weeks are kept) |

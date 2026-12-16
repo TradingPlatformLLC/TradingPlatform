@@ -78,7 +78,9 @@ function renderDashboard(d) {
     : "No scan yet – click “Run morning scan”";
   setScore($("techScore"), o.technical_score);
   $("techLabel").textContent = `${t.label} · ${t.trend}`;
-  $("spyQuote").innerHTML = `SPY <strong>${fmt(t.price, 2)}</strong> <span class="${t.change_pct >= 0 ? "bull-text" : "bear-text"}">${t.change_pct >= 0 ? "+" : ""}${fmt(t.change_pct, 2)}%</span>${t.data_source === "demo" ? " · sample data" : ""}`;
+  const ext = extendedQuote(t);
+  $("spyQuote").innerHTML = `SPY <strong>${fmt(t.price, 2)}</strong> ${chg(t.change_pct)}${t.data_source === "demo" ? " · sample data" : ""}`
+    + (ext ? `<br>${ext}` : "") + (t.quote?.fetched_at ? `<br>Prices fetched ${esc(clock(t.quote.fetched_at))}` : "");
 
   $("biasText").textContent = b.bias;
   $("biasText").className = `${tone(o.score)}-text`;
@@ -161,10 +163,19 @@ async function quickUpdate() {
   try {
     await api("/api/quick-update", { method: "POST" });
     $("quickBtn").disabled = true; $("quickBtn").textContent = "Updating…";
+    let pricesShown = state.dash?.quick?.prices_at;
     const wait = async () => {
       let q;
       try { q = await api("/api/quick-update"); } catch { setTimeout(wait, 3000); return; }
-      if (q.running) { setTimeout(wait, 1500); return; }
+      if (q.running) {
+        // New SPY prices arrive first; show them now rather than after the headline check.
+        if (q.prices_at && q.prices_at !== pricesShown) {
+          pricesShown = q.prices_at;
+          await loadDashboard();
+          $("quickBtn").disabled = true; $("quickBtn").textContent = "Checking news…";
+        }
+        setTimeout(wait, 1500); return;
+      }
       await loadDashboard();
       if (q.error) showError(`Quick update failed: ${q.error}`);
     };
@@ -282,8 +293,28 @@ function lineChart(el, rows, series, { zeroLine = false, yDomain = null, valueFm
 }
 
 /* ---------------- SPY tab ---------------- */
+/* The latest SPY price. During the session it's the live price; before the open and after the close
+   the daily close is shown with the pre-market / after-hours price next to it. */
+const chg = (v) => `<span class="${v >= 0 ? "bull-text" : "bear-text"}">${v >= 0 ? "+" : ""}${fmt(v, 2)}%</span>`;
+function extendedQuote(t) {
+  const q = t.quote;
+  if (!q?.price || q.session === "regular") return "";
+  const name = q.session === "pre-market" ? "Pre-market" : q.session === "after-hours" ? "After-hours" : "Last trade";
+  return `${name} <strong>${fmt(q.price, 2)}</strong>${q.change_pct != null ? ` ${chg(q.change_pct)}` : ""} at ${esc(clock(q.time))}`;
+}
+function spyLiveHtml(t) {
+  const q = t.quote, live = q?.session === "regular";
+  const parts = [`<span class="px">${fmt(t.price, 2)}</span> ${chg(t.change_pct)}`,
+    `<span class="muted small">${live ? `Market open · last trade ${esc(clock(q.time))}` : "Last close"}</span>`];
+  const ext = extendedQuote(t);
+  if (ext) parts.push(`<span class="ext small">${ext}</span>`);
+  parts.push(`<span class="muted small">${t.data_source === "demo" ? "sample data" : q?.fetched_at ? `· prices fetched ${esc(clock(q.fetched_at))}` : ""}</span>`);
+  return parts.join("");
+}
+
 function renderSpy(t) {
-  $("dataSource").textContent = t.data_source === "demo" ? "(sample data – live download unavailable)" : `(${t.data_source})`;
+  $("spyLive").innerHTML = spyLiveHtml(t);
+  $("dataSource").textContent = t.data_source === "demo" ? "(sample data – live download unavailable)" : "";
   const series = [
     { key: "close", label: "SPY close", color: "#efefef", width: 2 },
     { key: "sma20", label: "SMA 20", color: "#338ced", width: 1.5 },

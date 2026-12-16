@@ -47,7 +47,7 @@ def app_state(tmp_path, monkeypatch):
         raise AssertionError("a quick update must not call the AI")
 
     monkeypatch.setattr(llm, "structured", no_ai)
-    monkeypatch.setattr(main, "spy_technicals", lambda: calls.append("spy") or {})
+    monkeypatch.setattr(main, "spy_technicals", lambda force=False: calls.append(("spy", force)) and {})
     monkeypatch.setattr(main, "grade_predictions", lambda: calls.append("grade") or 0)
 
     async def cal():
@@ -61,7 +61,7 @@ def app_state(tmp_path, monkeypatch):
 def test_quick_update_refreshes_everything_without_ai(app_state):
     storage.save("brief_latest", {"generated_at": datetime.now(main.ET).isoformat(), "categories": []})
     asyncio.run(main.run_quick_update())
-    assert app_state == ["spy", "calendar", "grade", "news"]
+    assert app_state == [("spy", True), "calendar", "grade", "news"]
     assert main.quick_state["last_run"] and main.quick_state["error"] is None
     assert main.current_news_watch(storage.load("brief_latest")) is not None
 
