@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from typing import TypeVar
@@ -47,35 +48,56 @@ def _think_value():
     return settings.ollama_think in {"on", "true"}
 
 
-async def _chat(messages: list[dict], schema: dict):
+async def _chat(messages: list[dict], schema: dict, allow_think: bool = True):
     global _think_supported
     from ollama import ResponseError
 
     kwargs = dict(model=settings.ollama_model, messages=messages, format=schema,
-                  options={"temperature": 0.2, "num_ctx": settings.ollama_num_ctx}, keep_alive="15m")
-    think = _think_value()
+                  options={"temperature": 0.2, "num_ctx": settings.ollama_num_ctx,
+                           "num_predict": settings.ollama_max_tokens},
+                  keep_alive="15m")
+    think = _think_value() if allow_think else (False if _think_value() is not None else None)
+
+    async def call(**extra):
+        return await asyncio.wait_for(_client().chat(**kwargs, **extra), timeout=settings.ollama_timeout)
+
     try:
-        return await _client().chat(**kwargs, **({} if think is None else {"think": think}))
+        return await call(**({} if think is None else {"think": think}))
     except ResponseError as exc:
         if think is None or "think" not in str(exc).lower():
             raise
         # This model doesn't support the thinking switch: remember that and call it plainly.
         log.info("model %s does not accept the think setting; continuing without it", settings.ollama_model)
         _think_supported = False
-        return await _client().chat(**kwargs)
+        return await call()
 
 
 async def structured(system: str, prompt: str, model_cls: type[T], retries: int = 2) -> T:
-    """Ask the local model for JSON matching `model_cls`, retrying if the output doesn't validate."""
+    """Ask the local model for JSON matching `model_cls`, retrying if the output doesn't validate.
+
+    If a call runs out of time or tokens (usually a thinking model that keeps reasoning), the
+    remaining attempts run with thinking off so the scan always finishes.
+    """
     messages = [{"role": "system", "content": system}, {"role": "user", "content": prompt}]
     last_err: Exception | None = None
+    allow_think = True
     for _ in range(retries + 1):
-        resp = await _chat(messages, model_cls.model_json_schema())
+        try:
+            resp = await _chat(messages, model_cls.model_json_schema(), allow_think)
+        except asyncio.TimeoutError:
+            last_err = TimeoutError(f"no answer within {settings.ollama_timeout:.0f}s")
+            log.warning("model call timed out after %.0fs; retrying with thinking off", settings.ollama_timeout)
+            allow_think = False
+            continue
         content = resp.message.content or ""
         try:
             return model_cls.model_validate(json.loads(content))
         except (json.JSONDecodeError, ValidationError) as exc:
             last_err = exc
+            if getattr(resp, "done_reason", None) == "length":
+                log.warning("model ran out of tokens before answering; retrying with thinking off")
+                allow_think = False
+                continue  # a cut-off answer isn't worth showing back to the model
             log.warning("model output failed validation, retrying: %s", exc)
             messages += [{"role": "assistant", "content": content},
                          {"role": "user", "content": f"That JSON was invalid ({exc}). Reply again with valid JSON only."}]

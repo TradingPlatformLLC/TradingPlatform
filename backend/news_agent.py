@@ -105,7 +105,7 @@ async def run_scan(technical_summary: str, todays_events: list[dict], progress=N
     await llm.check_ready()
     now = datetime.now(ET)
     sem = asyncio.Semaphore(settings.ollama_concurrency)
-    total = len(CATEGORIES) + 1
+    total = len(CATEGORIES) + 2  # categories, the summary, then saving (done by the caller)
     done = 0
     results: dict[str, dict] = {}
 
@@ -141,7 +141,7 @@ async def run_scan(technical_summary: str, todays_events: list[dict], progress=N
         progress(done, total, "Writing the daily summary")
     s = await llm.structured(SYSTEM_SUMMARY, prompt, DailySummary)
     if progress:
-        progress(total, total, "Done")
+        progress(done + 1, total, "Daily summary written")
     return {
         "generated_at": now.isoformat(),
         "model": settings.ollama_model,

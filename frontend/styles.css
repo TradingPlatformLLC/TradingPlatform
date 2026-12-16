@@ -54,6 +54,12 @@ a { color: var(--accent); }
   font-size: 12px; display: flex; align-items: center; padding: 0 24px; }
 .scanbar-fill { position: absolute; left: 0; top: 0; bottom: 0; background: rgba(51, 140, 237, .25); transition: width .4s; }
 .scanbar span { position: relative; }
+.scanbar.done { background: var(--bull-soft); color: var(--bull); border-bottom-color: var(--bull); font-weight: 600; }
+.scanbar.done .scanbar-fill { background: rgba(10, 172, 35, .12); }
+.scanbar.failed { background: var(--bear-soft); color: var(--bear); border-bottom-color: var(--bear); font-weight: 600; }
+.scanbar.failed .scanbar-fill { display: none; }
+.scanbar-close { position: relative; margin-left: auto; background: none; border: 0; color: inherit;
+  font-size: 18px; line-height: 1; cursor: pointer; padding: 0 4px; }
 .error-banner { background: var(--bear-soft); color: var(--bear); padding: 8px 24px; border-bottom: 1px solid var(--bear); }
 
 main { padding: 20px 24px 48px; max-width: 1500px; margin: 0 auto; }
