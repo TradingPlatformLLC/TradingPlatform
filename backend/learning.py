@@ -31,7 +31,7 @@ import pandas as pd
 from . import scoring, storage
 from .categories import CATEGORIES, CATEGORY_BY_KEY
 from .config import settings
-from .market_calendar import is_trading_day
+from .market_calendar import PREMARKET_OPEN, is_trading_day, market_close
 from .technicals import TECH_PARTS, label_for
 
 ET = ZoneInfo("America/New_York")
@@ -201,7 +201,7 @@ INDICATOR_KEYS = ("rsi14", "macd_hist", "sma20", "sma50", "sma200", "ema9", "ema
 def target_day(now: datetime) -> date:
     """The trading day a scan at `now` is predicting: today if before the close, else the next one."""
     d = now.date()
-    if is_trading_day(d) and (now.hour, now.minute) < (16, 0):
+    if is_trading_day(d) and (now.hour, now.minute) < market_close(d):
         return d
     d += timedelta(days=1)
     while not is_trading_day(d):
@@ -255,14 +255,20 @@ def saved_prediction(now: datetime | None = None) -> dict | None:
 
 def prediction_blocked(now: datetime) -> str | None:
     """Why a scan at `now` can't save a prediction, or None if it can. A prediction is only ever made
-    for TODAY, by a scan made today (New York time) on a trading day before the 4:00 PM close: a scan
-    in the evening or at the weekend never predicts the next trading day."""
+    for TODAY, and only while the market is open for it: in pre-market (from 4:00 AM New York time) or
+    during the regular session, up to the close (4:00 PM, or 1:00 PM on a half day). Overnight, in the
+    evening, at the weekend or on a holiday nothing is saved, and the next trading day is never predicted."""
     now = now.astimezone(ET)
+    hm = (now.hour, now.minute)
     if not is_trading_day(now.date()):
         return f"the market is closed today ({now:%A %b %d}), so there is no day to predict"
-    if (now.hour, now.minute) >= SESSION_CLOSE:
-        return ("the market has closed for today. Tomorrow's prediction is made by the first full scan "
-                "tomorrow")
+    if hm < PREMARKET_OPEN:
+        return ("the market is closed overnight. Predictions are saved from pre-market (4:00 AM ET) "
+                "until the close")
+    close = market_close(now.date())
+    if hm >= close:
+        return (f"the market closed at {close[0] - 12 if close[0] > 12 else close[0]}:{close[1]:02d} PM ET today. "
+                "Tomorrow's prediction is made by the first full scan tomorrow, from pre-market on")
     if target_day(now) != now.date():  # can't happen given the checks above; kept as a last guard
         return "the scan's date doesn't match the day it would predict"
     return None

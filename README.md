@@ -85,9 +85,11 @@ A local model can't browse the web, so the app gathers the headlines itself (up 
 1. **Track:** the first full scan of each trading day is saved as that day's prediction, with every
    category score, the technical score and its breakdown, and the overall score. Later scans that day
    and quick updates refresh the screen but don't change the saved prediction, so the history grades
-   what you saw when you planned the day. A prediction is only ever saved for **today**, by a scan
-   made today (New York time) on a trading day before the 4:00 PM close. A scan in the evening, at
-   the weekend or on a market holiday updates the screen but saves nothing; the scan bar says so.
+   what you saw when you planned the day. A prediction is only ever saved for **today**, and only
+   while the market is open for it: in **pre-market** (from 4:00 AM New York time) or during the
+   **trading session**, up to the close (4:00 PM, or 1:00 PM on the half days: July 3, the day after
+   Thanksgiving and Christmas Eve). A scan overnight, in the evening, at the weekend or on a market
+   holiday updates the screen but saves nothing; the scan bar says so.
    To remove a day, open it in Score History and click **Delete this prediction**; if it was already
    graded, the learned weights are rebuilt as if that day never happened.
 2. **Grade:** after 4:15 PM ET, the prediction is compared with SPY's actual move for the way you
@@ -207,7 +209,7 @@ window open while you use the app; close it to stop the app.
    uvicorn backend.main:app --reload
    ```
 3. Open http://localhost:8000. A full scan starts by itself when the program starts (see below);
-   you can run another any time with **Run morning scan**.
+   you can run another any time with **Run full scan**.
 
 - **Choosing a model:** the default is `qwen3.5:9b`, which fits a 12 GB graphics card. Set
   `OLLAMA_MODEL` in `.env` to use any other model you've pulled with `ollama pull`: `qwen3.5:4b`
@@ -246,7 +248,7 @@ When a scan finishes, the bar under the header shows where the time went
   - The **full scan** has the AI read and score every news category and write a new briefing, which
     takes a few minutes. It runs when the program starts (`SCAN_ON_START=1`; skipped if one ran in
     the last hour), at `AUTO_SCAN_TIME` on trading days, and whenever you click
-    **Run morning scan**.
+    **Run full scan**.
   - The **quick update** uses no AI and takes seconds. Every `QUICK_UPDATE_MINUTES` (default 15) it
     refreshes SPY data, the calendar and grading, and checks the news feeds for headlines published
     since the last full scan. Click **Quick update** to run one now. New headlines appear in the
@@ -257,7 +259,7 @@ When a scan finishes, the bar under the header shows where the time went
     SPY Analysis page says when the breakdown was last updated and what Score History saved for the
     day; quick updates never change Score History.
   - The SPY numbers on the dashboard also refresh every 5 minutes on their own.
-- **Automatic morning scan:** with `AUTO_SCAN_TIME=08:45` the full scan runs each trading day at
+- **Automatic full scan:** with `AUTO_SCAN_TIME=08:45` the full scan runs each trading day at
   8:45 AM ET while the server is running, unless a full scan already ran in the last hour.
 - If Ollama isn't running or the model isn't downloaded, the scan stops right away and the
   dashboard tells you what to do. If the SPY price download fails, the app shows sample data and a

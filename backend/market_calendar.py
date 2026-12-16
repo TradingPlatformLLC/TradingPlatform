@@ -71,6 +71,24 @@ def is_trading_day(d: date) -> bool:
     return d.weekday() < 5 and d not in nyse_holidays(d.year)
 
 
+PREMARKET_OPEN = (4, 0)      # pre-market trading starts 4:00 AM ET
+REGULAR_CLOSE = (16, 0)
+EARLY_CLOSE = (13, 0)        # 1:00 PM ET on the NYSE's half days
+
+
+def early_close(d: date) -> bool:
+    """The NYSE's 1:00 PM half days: July 3, the day after Thanksgiving, Christmas Eve (when trading)."""
+    if not is_trading_day(d):
+        return False
+    return d == date(d.year, 7, 3) or d == _nth_weekday(d.year, 11, 3, 4) + timedelta(days=1) \
+        or d == date(d.year, 12, 24)
+
+
+def market_close(d: date) -> tuple[int, int]:
+    """The regular session's closing time (hour, minute) in New York on a trading day."""
+    return EARLY_CLOSE if early_close(d) else REGULAR_CLOSE
+
+
 def monthly_opex(year: int, month: int) -> date:
     """Standard monthly options expiration: third Friday, or Thursday if Friday is a holiday."""
     d = _nth_weekday(year, month, 4, 3)

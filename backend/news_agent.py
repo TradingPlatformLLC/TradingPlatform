@@ -1,4 +1,4 @@
-"""The morning scan: collect each category's news, score it with a local Ollama model, then summarize.
+"""The full scan: collect each category's news, score it with a local Ollama model, then summarize.
 
 Pipeline
   1. Collect recent headlines per category (Google News RSS + Yahoo Finance, see news_sources.py).
