@@ -505,3 +505,19 @@ def test_half_days_close_at_1_pm():
     assert record_at("2026-12-24T12:59:00")["target_date"] == "2026-12-24"
     late = learning.prediction_blocked(datetime(2026, 12, 24, 13, 0, tzinfo=ET))
     assert late and "1:00 PM" in late
+
+
+def test_final_grade_follows_the_setting_and_half_days():
+    from datetime import date
+
+    from backend import user_settings
+    assert learning.grade_time(date(2026, 12, 16)) == datetime(2026, 12, 16, 16, 15, tzinfo=ET)
+    assert learning.grade_time(date(2026, 12, 24)) == datetime(2026, 12, 24, 13, 15, tzinfo=ET)   # half day
+    user_settings.update({"grade_after_close_minutes": 60})
+    assert learning.grade_time(date(2026, 12, 16)) == datetime(2026, 12, 16, 17, 0, tzinfo=ET)
+    record("2026-12-15", geopolitics=-60)
+    spy = spy_frame(600, 582)
+    assert learning.update(spy, data_is_real=True, now=datetime(2026, 12, 15, 16, 30, tzinfo=ET)) == 0  # too early
+    assert learning.update(spy, data_is_real=True, now=datetime(2026, 12, 15, 17, 0, tzinfo=ET)) == 1
+    # the next final grade: after today's has passed, the next trading day's
+    assert learning._next_grade_time(datetime(2026, 12, 18, 18, 0, tzinfo=ET)) == datetime(2026, 12, 21, 17, 0, tzinfo=ET)

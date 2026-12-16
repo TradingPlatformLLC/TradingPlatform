@@ -904,7 +904,7 @@ const pct = (v) => (v == null ? "–" : `${Math.round(v)}%`);
 
 const pctMove = (r) => `<span class="${r >= 0 ? "bull-text" : "bear-text"}">${r >= 0 ? "+" : ""}${fmt(r, 2)}%</span>`;
 const previewSource = (v) => v.source === "pre-market" ? `pre-market ${fmtTime(v.as_of)}`
-  : v.source === "closed" ? "at the close (official 4:15 PM ET)" : `as of ${fmtTime(v.as_of)}`;
+  : v.source === "closed" ? `at the close${gradeAt() ? ` – final grade at ${gradeAt()}` : ""}` : `as of ${fmtTime(v.as_of)}`;
 
 /* How a prediction is graded depends on what was traded when it was made: 0DTE from that day's open to
    its close, 1–2 DTE from the previous close, weekly over 5 trading days. */
@@ -914,8 +914,12 @@ const startName = (p) => (horizonOf(p) === "0dte" ? "open" : "previous close");
 const horizonText = (p) => ({ "0dte": "0DTE – graded on that day's open-to-close move",
   "1-2dte": "1–2 DTE – graded on the close-to-close move",
   "weekly": "weekly – graded on the move over 5 trading days" })[horizonOf(p)];
+const gradeAt = () => (state.hist?.grade_at ? fmtTime(state.hist.grade_at) : null);
 const gradeWhen = (p) => (horizonDays(p) > 1
-  ? `after the 5th trading day's close${p.preview?.days_done != null ? ` (${p.preview.days_done} of 5 done)` : ""}` : "after 4:15 PM ET using the official close");
+  ? `at the final grade time after the 5th trading day's close${p.preview?.days_done != null ? ` (${p.preview.days_done} of 5 done)` : ""}`
+  : gradeAt() && dayIn(MARKET_TZ, state.hist.grade_at) === p.target_date
+    ? `automatically at ${gradeAt()} using the official close (Settings → Final grade)`
+    : "at the final grade time after the close, using the official close (Settings → Final grade)");
 
 function previewHtml(p, full) {  // the grade a waiting day would get if SPY closed at the latest price
   const v = p.preview;
@@ -1029,7 +1033,7 @@ function renderHistoryTab(h) {
   $("histLegend").innerHTML = series.map((s) => `<span><i style="background:${s.color}"></i>${s.label}</span>`).join("");
   const rows = graded.map((p) => ({ date: p.target_date, predicted: p.overall, actual: p.outcome.actual_score }));
   if (rows.length) lineChart($("histChart"), rows, series, { zeroLine: true, yDomain: [-100, 100], valueFmt: (v) => signed(v) });
-  else $("histChart").innerHTML = "<div class='muted small' style='padding:40px 0'>No graded days yet. Run a scan before the open; after 4:15 PM ET that day it's graded against SPY's close and the weights start learning.</div>";
+  else $("histChart").innerHTML = "<div class='muted small' style='padding:40px 0'>No graded days yet. Run a full scan in pre-market or during the session; at the final grade time after the close (Settings → Final grade) it's graded against SPY's close and the weights start learning.</div>";
 
   const names = Object.fromEntries(h.categories.map((c) => [c.key, c.name]));
   const multCell = (m) => {
@@ -1376,6 +1380,13 @@ async function loadSettings() {
   } catch { /* keep the defaults */ }
 }
 
+/* "16:15" as the clock setting shows times: "4:15 PM" (12-hour) or "16:15" (24-hour). */
+function hhmmText(hhmm) {
+  const [h, m] = hhmm.split(":").map(Number);
+  if (prefs.clock === "24h") return hhmm;
+  return `${h % 12 || 12}:${String(m).padStart(2, "0")} ${h < 12 ? "AM" : "PM"}`;
+}
+
 function settingsHtml() {
   const s = settingsData;
   if (!s) return `<h3 id="modalTitle">Settings</h3><p class="muted">Settings couldn't be loaded. Is the program still running?</p>`;
@@ -1408,6 +1419,9 @@ function settingsHtml() {
         <input type="checkbox" data-set="auto_scan_enabled" ${s.auto_scan_enabled ? "checked" : ""}></label>
       <label class="set-row"><span>Scheduled scan time (${esc(tzAbbr())})</span>
         <input type="time" data-set="auto_scan_time_local" value="${esc(s.auto_scan_time_local)}" ${s.auto_scan_enabled ? "" : "disabled"}></label>
+      <label class="set-row"><span>Final grade<small>When the day's prediction is graded against the close and the model learns. Runs on its own; if the program is off then, as soon as it starts</small></span>
+        <select data-set="grade_after_close_minutes">${(s.grade_choices || []).map((c) => opt(c.minutes,
+          `${hhmmText(c.local)} ${tzAbbr()} (${c.minutes < 60 ? `${c.minutes} min` : `${c.minutes / 60} h`} after the close)`, s.grade_after_close_minutes)).join("")}</select></label>
       <label class="set-row"><span>Quick update (no AI)<small>SPY prices, calendar and new headlines</small></span>
         <select data-set="quick_update_minutes">${s.quick_choices.map((n) => opt(n, n ? `Every ${n} min` : "Off", s.quick_update_minutes)).join("")}</select></label>
     </div>
@@ -1437,7 +1451,8 @@ $("modalBody").addEventListener("change", async (ev) => {
   const el = ev.target.closest("[data-set]");
   if (!el) return;
   const key = el.dataset.set;
-  const value = el.type === "checkbox" ? el.checked : key === "quick_update_minutes" ? Number(el.value) : el.value;
+  const value = el.type === "checkbox" ? el.checked
+    : key === "quick_update_minutes" || key === "grade_after_close_minutes" ? Number(el.value) : el.value;
   if (key === "auto_scan_time_local" && !value) return;  // half-typed time
   const status = $("setStatus");
   status.textContent = "Saving…";
@@ -1452,7 +1467,7 @@ $("modalBody").addEventListener("change", async (ev) => {
       $("modalBody").querySelector(`[data-set="${focusKey}"]`)?.focus();
     }
     if (timeChanged) rerenderTimes();
-    if (key === "trade_style") { loadDashboard(); if (state.hist) loadHistory(); }
+    if (key === "trade_style" || key === "grade_after_close_minutes") { loadDashboard(); if (state.hist) loadHistory(); }
     if (key === "quick_update_minutes" && state.dash) { state.dash.quick.interval_minutes = settingsData.quick_update_minutes; renderNewsWatch(state.dash); }
     $("setStatus").textContent = "Saved ✓";
     $("setStatus").className = "set-status bull-text small";

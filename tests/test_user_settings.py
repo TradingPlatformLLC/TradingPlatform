@@ -88,3 +88,22 @@ def test_delete_api_removes_the_day_from_the_history():
     assert r.status_code == 200 and r.headers["cache-control"] == "no-store"
     assert client.delete("/api/history/2026-12-16").status_code == 404
     assert learning.load_preds() == []
+
+
+def test_final_grade_time_choices_and_validation():
+    pub = user_settings.public()
+    assert pub["grade_after_close_minutes"] == 15
+    first = pub["grade_choices"][0]
+    assert first == {"minutes": 15, "et": "16:15", "local": "15:15"}       # shown in Central time
+    user_settings.update({"grade_after_close_minutes": 90})
+    assert user_settings.get()["grade_after_close_minutes"] == 90
+    with pytest.raises(ValueError):
+        user_settings.update({"grade_after_close_minutes": 5})              # before the official close settles
+
+
+def test_final_grade_runs_once_a_trading_day_at_the_chosen_time():
+    wed = datetime(2026, 12, 16, 16, 14, tzinfo=ET)
+    assert not main.final_grade_due(wed, None)
+    assert main.final_grade_due(wed.replace(minute=15), None)
+    assert not main.final_grade_due(wed.replace(minute=20), wed.date())     # already ran today
+    assert not main.final_grade_due(datetime(2026, 12, 19, 17, 0, tzinfo=ET), None)   # Saturday

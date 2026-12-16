@@ -10,13 +10,14 @@ from __future__ import annotations
 
 import logging
 import time
-from datetime import datetime, time as dtime
+from datetime import datetime, time as dtime, timedelta
 from zoneinfo import ZoneInfo
 
 import numpy as np
 import pandas as pd
 
 from .config import settings
+from .market_calendar import market_close
 
 log = logging.getLogger(__name__)
 ET = ZoneInfo("America/New_York")
@@ -24,7 +25,6 @@ _CACHE: dict[str, tuple[float, pd.DataFrame, dict | None, pd.DataFrame | None]] 
 _CACHE15: dict[str, pd.DataFrame] = {}  # a month of 15-minute bars, for the 1-week view's indicators
 CACHE_SECONDS = 300  # SPY quotes refresh every 5 minutes (a quick update always fetches fresh)
 OPEN, CLOSE = dtime(9, 30), dtime(16, 0)
-SETTLED = dtime(16, 15)  # after this, Yahoo's daily bar holds the official close
 
 
 def _download(symbol: str, period: str = "2y") -> tuple[pd.DataFrame, dict | None, pd.DataFrame | None]:
@@ -86,13 +86,17 @@ def apply_intraday(daily: pd.DataFrame, intraday: pd.DataFrame | None,
 
     df = daily.copy()
     last_day = bars.index[-1].date()
-    reg = bars[(bars.index.date == last_day) & (bars.index.time >= OPEN) & (bars.index.time < CLOSE)]
+    # The session's own close: 4:00 PM, or 1:00 PM on a half day (later trades are after-hours).
+    ch, cm = market_close(last_day)
+    close_t = dtime(ch, cm)
+    settled = (datetime.combine(last_day, close_t) + timedelta(minutes=15)).time()
+    reg = bars[(bars.index.date == last_day) & (bars.index.time >= OPEN) & (bars.index.time < close_t)]
     if not reg.empty:
         day = pd.Timestamp(last_day)
         bar = {"Open": float(reg["Open"].iloc[0]), "High": float(reg["High"].max()),
                "Low": float(reg["Low"].min()), "Close": float(reg["Close"].iloc[-1]),
                "Volume": float(reg["Volume"].sum())}
-        live = now.date() == last_day and now.time() < SETTLED
+        live = now.date() == last_day and now.time() < settled
         if day in df.index and not live:
             pass  # the session is over: keep Yahoo's official daily bar (grading uses its close)
         elif day in df.index:

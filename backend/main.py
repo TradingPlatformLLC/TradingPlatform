@@ -141,11 +141,12 @@ def latest_brief() -> dict | None:
     return storage.load("brief_latest")
 
 
-def grade_predictions() -> int:
-    """Grade finished predictions against real SPY closes and learn from them."""
+def grade_predictions(fresh: bool = False) -> int:
+    """Grade finished predictions against real SPY closes and learn from them. `fresh` downloads the
+    prices again instead of using the 5-minute cache (the end-of-day final grade does)."""
     if settings.demo_mode:
         return 0
-    spy, src = get_daily(settings.ticker)
+    spy, src = get_daily(settings.ticker, fresh)
     try:
         n = learning.update(spy, data_is_real=src != "demo")
     except Exception:
@@ -439,6 +440,38 @@ def auto_scan_due(now: datetime, cfg: dict, last_run) -> bool:
     return (now.hour, now.minute) >= (hh, mm) and now.hour < 16
 
 
+# The day's final grade, run on its own at the time chosen in Settings ("Final grade"): fresh prices,
+# then grading and learning. If the program wasn't running then, it happens as soon as it starts.
+grade_state: dict = {"last_run": None, "graded": 0, "error": None}
+
+
+def final_grade_due(now: datetime, last_day) -> bool:
+    today = now.astimezone(ET).date()
+    return is_trading_day(today) and last_day != today and now >= learning.grade_time(today)
+
+
+async def run_final_grade() -> int:
+    try:
+        n = await asyncio.to_thread(grade_predictions, True)
+        grade_state.update(last_run=datetime.now(ET).isoformat(), graded=n, error=None)
+        log.info("final grade at the close: %d prediction(s) graded", n)
+        return n
+    except Exception as exc:
+        log.exception("final grade failed")
+        grade_state.update(last_run=datetime.now(ET).isoformat(), graded=0, error=f"{type(exc).__name__}: {exc}")
+        return 0
+
+
+async def final_grade_loop() -> None:
+    last_day = None
+    while True:
+        now = datetime.now(ET)
+        if final_grade_due(now, last_day):
+            last_day = now.date()
+            await run_final_grade()
+        await asyncio.sleep(60)
+
+
 async def auto_scan_loop() -> None:
     """Run the full scan once each trading day at the scheduled time, unless one just ran."""
     last_run = None
@@ -459,6 +492,7 @@ async def lifespan(_: FastAPI):
     tasks = [asyncio.create_task(startup_tasks()), asyncio.create_task(quick_update_timer())]
     if not settings.demo_mode:
         tasks.append(asyncio.create_task(auto_scan_loop()))
+        tasks.append(asyncio.create_task(final_grade_loop()))
     yield
     for t in tasks:
         t.cancel()
@@ -551,7 +585,7 @@ async def put_settings(changes: dict):
 @app.get("/api/status")
 async def status():
     """What's running right now; the page polls this so it notices scans started by the program."""
-    return {"scan": scan_state, "quick": quick_state}
+    return {"scan": scan_state, "quick": quick_state, "grade": grade_state}
 
 
 @app.get("/api/quick-update")
