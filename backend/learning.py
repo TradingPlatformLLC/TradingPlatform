@@ -29,7 +29,7 @@ from . import scoring, storage
 from .categories import CATEGORIES, CATEGORY_BY_KEY
 from .config import settings
 from .market_calendar import is_trading_day
-from .technicals import label_for
+from .technicals import TECH_PARTS, label_for
 
 ET = ZoneInfo("America/New_York")
 PRED_KEY, MODEL_KEY = "predictions", "model"
@@ -50,6 +50,7 @@ def default_model() -> dict:
     total = settings.weight_news + settings.weight_technicals
     return {
         "multipliers": {c.key: {"pos": 1.0, "neg": 1.0} for c in CATEGORIES},
+        "tech_multipliers": {k: {"pos": 1.0, "neg": 1.0} for k in TECH_PARTS},
         "blend": {"news": settings.weight_news / total, "technicals": settings.weight_technicals / total},
         "updates": 0,
         "created_at": datetime.now(ET).isoformat(),
@@ -61,14 +62,29 @@ def load_model() -> dict:
     model = storage.load(MODEL_KEY) or default_model()
     for c in CATEGORIES:  # categories added later start neutral
         model["multipliers"].setdefault(c.key, {"pos": 1.0, "neg": 1.0})
+    tm = model.setdefault("tech_multipliers", {})  # models saved before per-part learning existed
+    for k in TECH_PARTS:
+        tm.setdefault(k, {"pos": 1.0, "neg": 1.0})
     return model
 
 
-def predict(categories: list[dict], tech_score: float, model: dict) -> tuple[float, float]:
+def tech_score(tech_components: list[dict] | None, raw_score: float, model: dict) -> float:
+    """The technical score with the learned per-part weights (the raw score if no breakdown was saved)."""
+    if not tech_components:
+        return raw_score
+    return scoring.tech_breakdown(tech_components, model.get("tech_multipliers"))["score"]
+
+
+def predict(categories: list[dict], tech_raw: float, model: dict,
+            tech_components: list[dict] | None = None) -> tuple[float, float]:
     """Return (news_score, overall_score) using the model's learned weights."""
     news = scoring.news_composite(categories, model["multipliers"])
+    tech = tech_score(tech_components, tech_raw, model)
     b = model["blend"]
-    return news, scoring.overall_score(news, tech_score, b["news"], b["technicals"])
+    return news, scoring.overall_score(news, tech, b["news"], b["technicals"])
+
+
+INDICATOR_KEYS = ("rsi14", "macd_hist", "sma20", "sma50", "sma200", "ema9", "ema21", "atr14", "vix", "vix_change_pct")
 
 
 # ---------------------------------------------------------------- recording
@@ -86,7 +102,9 @@ def target_day(now: datetime) -> date:
 
 def record_prediction(brief: dict, tech: dict, model: dict, now: datetime | None = None) -> dict:
     now = now or datetime.now(ET)
-    news, overall = predict(brief["categories"], tech["score"], model)
+    comps = [{"key": c.get("key") or c["name"], "name": c["name"], "score": c["score"], "weight": c["weight"],
+              "detail": c.get("detail", "")} for c in tech.get("components", [])]
+    news, overall = predict(brief["categories"], tech["score"], model, comps)
     vix = tech.get("indicators", {}).get("vix")
     rec = {
         "target_date": target_day(now).isoformat(),
@@ -94,7 +112,11 @@ def record_prediction(brief: dict, tech: dict, model: dict, now: datetime | None
         "categories": [{"key": c["key"], "score": c["score"], "confidence": c["confidence"],
                         "headline": c.get("headline", "")} for c in brief["categories"]],
         "news_score": news,
-        "tech_score": tech["score"],
+        "tech_score": tech_score(comps, tech["score"], model),  # with learned weights, as used in the prediction
+        "tech_raw": tech["score"],
+        "tech_components": comps,
+        "tech_indicators": {k: tech.get("indicators", {}).get(k) for k in INDICATOR_KEYS},
+        "tech_trend": tech.get("trend"),
         "overall": overall,
         "label": label_for(overall),
         "spy_at_scan": tech.get("price"),
@@ -150,11 +172,14 @@ def _day_complete(target: str, now: datetime) -> bool:
 def learn(rec: dict, model: dict) -> list[dict]:
     """One learning step from a graded prediction. Mutates `model`; returns the changes made."""
     out = rec["outcome"]
-    news, pred = predict(rec["categories"], rec["tech_score"], model)  # what today's model would say
+    comps = rec.get("tech_components") or []
+    raw_tech = rec.get("tech_raw", rec["tech_score"])
+    news, pred = predict(rec["categories"], raw_tech, model, comps)  # what today's model would say
+    tech = tech_score(comps, raw_tech, model)
     err = out["actual_score"] - pred
     e = err / 100.0
     breakdown = scoring.news_breakdown(rec["categories"], model["multipliers"])
-    damp = 0.75 if scoring.is_divergent(news, rec["tech_score"]) else 1.0
+    damp = 0.75 if scoring.is_divergent(news, tech) else 1.0
     blend = model["blend"]
     changes = []
 
@@ -166,7 +191,15 @@ def learn(rec: dict, model: dict) -> list[dict]:
         if c["score"] != 0:
             side = "pos" if c["score"] > 0 else "neg"
             grads[(c["key"], side)] = (c["score"] / 100.0) * breakdown["shares"].get(c["key"], 0) * blend["news"] * damp
-    norm = NLMS_EPS + sum(g * g for g in grads.values())
+    # Technical parts take part in the same step: each one's pull on the prediction is its score times
+    # its weight in the technical score times the technicals' share of the blend.
+    tbreak = scoring.tech_breakdown(comps, model["tech_multipliers"]) if comps else None
+    tgrads = {}
+    for c in comps:
+        if c["score"] != 0 and c["weight"] > 0 and c["key"] in model["tech_multipliers"]:
+            side = "pos" if c["score"] > 0 else "neg"
+            tgrads[(c["key"], side)] = (c["score"] / 100.0) * tbreak["weights"][c["key"]] * blend["technicals"] * damp
+    norm = NLMS_EPS + sum(g * g for g in grads.values()) + sum(g * g for g in tgrads.values())
     for c in rec["categories"]:
         if c["score"] == 0:
             continue
@@ -191,9 +224,29 @@ def learn(rec: dict, model: dict) -> list[dict]:
                         f"count {'more' if stronger else 'less'} next time.",
             })
 
+    for (key, side), g in tgrads.items():
+        m = model["tech_multipliers"][key]
+        old = m[side]
+        step = max(-MAX_STEP, min(MAX_STEP, LEARNING_RATE * e * g / norm))
+        new = old + step
+        new -= SHRINK * (new - 1.0)
+        new = round(max(MULT_MIN, min(MULT_MAX, new)), 4)
+        m[side] = new
+        if abs(new - old) >= 0.01:
+            score = next(c["score"] for c in comps if c["key"] == key)
+            direction = "bearish" if side == "neg" else "bullish"
+            stronger = new > old
+            changes.append({
+                "key": f"tech:{key}", "side": side, "old": round(old, 3), "new": round(new, 3),
+                "text": f"Chart – {TECH_PARTS.get(key, key)}: {direction} multiplier {old:.2f} → {new:.2f}. It read "
+                        f"{score:+.0f} and SPY's day was {'more' if stronger else 'less'} {direction} than predicted "
+                        f"(predicted {pred:+.0f}, actual {out['actual_score']:+.0f}), so this chart signal will "
+                        f"count {'more' if stronger else 'less'} next time.",
+            })
+
     # news vs technicals: move weight toward whichever pointed the right way
     raw_n = blend["news"] + BLEND_LEARNING_RATE * e * (news / 100.0)
-    raw_t = blend["technicals"] + BLEND_LEARNING_RATE * e * (rec["tech_score"] / 100.0)
+    raw_t = blend["technicals"] + BLEND_LEARNING_RATE * e * (tech / 100.0)
     raw_n, raw_t = max(0.05, raw_n), max(0.05, raw_t)
     new_news = max(BLEND_MIN, min(BLEND_MAX, raw_n / (raw_n + raw_t)))
     if abs(new_news - blend["news"]) >= 0.001:
@@ -271,4 +324,5 @@ def history_payload() -> dict:
         preds, model = storage.load(PRED_KEY, []), load_model()
     return {"predictions": preds, "model": model, "stats": stats(preds),
             "categories": [{"key": c.key, "name": c.name} for c in CATEGORIES],
+            "tech_parts": [{"key": k, "name": n} for k, n in TECH_PARTS.items()],
             "demo": settings.demo_mode}

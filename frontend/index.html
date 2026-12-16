@@ -169,8 +169,12 @@
       <div class="grid-2">
         <div class="card">
           <div class="card-title">Learned weights</div>
-          <p class="muted small">1.00 = as scored. Above 1, that kind of news has moved SPY more than its score said, so it now counts for more; below 1, less.</p>
+          <p class="muted small">1.00 = as scored. Above 1, that kind of news or chart reading has moved SPY more than its score said, so it now counts for more; below 1, less.</p>
+          <h4>News categories</h4>
           <table class="weights" id="weightsTable"></table>
+          <h4>SPY chart parts</h4>
+          <p class="muted small">How much each part of the technical score has actually predicted SPY's day. Learning for these starts with the first graded prediction that saved the breakdown.</p>
+          <table class="weights" id="techWeightsTable"></table>
           <div id="blendRow"></div>
         </div>
         <div class="card">

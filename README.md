@@ -57,9 +57,15 @@ A local model can't browse the web, so the app gathers the headlines itself (up 
    whichever side pointed the right way. Each day's change is small and capped (multipliers stay
    between ×0.3 and ×3), and multipliers drift slowly back toward ×1 without new evidence, so one
    odd day can't wreck the model.
+4. **Chart parts learn too:** each prediction also saves the SPY technical breakdown (trend,
+   momentum, short-term, support/resistance, volatility/VIX) plus key indicator values (RSI, MACD,
+   moving averages, ATR, VIX). Each chart part gets its own bearish and bullish multiplier, learned
+   the same way as the news categories, so if momentum readings keep calling the day right they
+   count for more. Days scanned before this update have no breakdown saved, so chart-part learning
+   starts with new predictions.
 
 The **Score History** tab shows prediction against reality, accuracy (overall, last 20 days, and
-first half versus second half), the current learned weights, a log of every adjustment with the
+first half versus second half), the current learned weights (news categories and SPY chart parts), a log of every adjustment with the
 reason, and every prediction (click one for its details). **Reset learning** puts the weights back
 to the defaults but keeps the history.
 

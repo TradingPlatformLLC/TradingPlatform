@@ -89,6 +89,7 @@ class Component:
     score: float
     weight: float
     detail: str
+    key: str = ""  # stable id used by the learning (trend, momentum, short_term, support_resistance, volatility)
 
 
 @dataclass
@@ -109,6 +110,15 @@ class TechnicalReport:
         d = asdict(self)
         d["components"] = [asdict(c) for c in self.components]
         return d
+
+
+TECH_PARTS = {  # the technical score's parts, as the learning and Score History name them
+    "trend": "Trend (moving averages)",
+    "momentum": "Momentum (RSI / MACD)",
+    "short_term": "Short-term (EMA 9/21, 5-day)",
+    "support_resistance": "Support / resistance",
+    "volatility": "Volatility (VIX)",
+}
 
 
 def label_for(score: float) -> str:
@@ -278,15 +288,16 @@ def analyze(df: pd.DataFrame, vix: pd.DataFrame | None = None) -> TechnicalRepor
             sig(f"VIX elevated at {vix_level:.1f} – high-volatility regime", "bearish")
 
     components = [
-        Component("Trend (moving averages)", round(trend_score, 1), 0.30, "; ".join(trend_parts) or "n/a"),
+        Component("Trend (moving averages)", round(trend_score, 1), 0.30, "; ".join(trend_parts) or "n/a", "trend"),
         Component("Momentum (RSI / MACD)", round(momentum_score, 1), 0.20,
-                  f"RSI {r:.1f}; MACD hist {hist:+.3f} ({'rising' if hist > prev_hist else 'falling'})"),
+                  f"RSI {r:.1f}; MACD hist {hist:+.3f} ({'rising' if hist > prev_hist else 'falling'})", "momentum"),
         Component("Short-term (EMA 9/21, 5-day)", round(short_term_score, 1), 0.15,
-                  f"EMA9 {last['EMA9']:.2f} / EMA21 {last['EMA21']:.2f}; 5-day {ret5:+.2f}%"),
+                  f"EMA9 {last['EMA9']:.2f} / EMA21 {last['EMA21']:.2f}; 5-day {ret5:+.2f}%", "short_term"),
         Component("Support / resistance", round(sr_score, 1), 0.20,
                   f"nearest support {supports[0]['price'] if supports else 'n/a'}, "
-                  f"nearest resistance {resistances[0]['price'] if resistances else 'n/a'}"),
-        Component("Volatility (VIX)", round(vol_score, 1), 0.15 if vix_level is not None else 0.0, vol_detail),
+                  f"nearest resistance {resistances[0]['price'] if resistances else 'n/a'}", "support_resistance"),
+        Component("Volatility (VIX)", round(vol_score, 1), 0.15 if vix_level is not None else 0.0, vol_detail,
+                  "volatility"),
     ]
     total_w = sum(c.weight for c in components)
     score = round(_clamp(sum(c.score * c.weight for c in components) / total_w), 1)
