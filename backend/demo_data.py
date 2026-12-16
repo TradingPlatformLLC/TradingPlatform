@@ -84,12 +84,13 @@ def sample_ai_events() -> list[dict]:
     ]
 
 
-def demo_learning_history(days: int = 120):
+def demo_learning_history(days: int = 250, seed: int = 3):
     """Simulate a scan history so the Score History tab can be explored in demo mode.
 
     The simulated market has hidden sensitivities (it reacts 1.7x harder to bearish geopolitical
-    news and 1.4x harder to bullish earnings than the scores suggest, and shrugs off bullish
-    sentiment), so the learning can be seen discovering them. Nothing here is saved.
+    news and 1.4x harder to bullish earnings than the scores suggest, shrugs off bullish sentiment,
+    follows momentum 1.6x and VIX readings 0.4x), so the learning can be seen discovering them.
+    Nothing here is saved.
     """
     import numpy as np
 
@@ -97,7 +98,10 @@ def demo_learning_history(days: int = 120):
     from .market_calendar import is_trading_day
 
     hidden = {("geopolitics", "neg"): 1.7, ("earnings", "pos"): 1.4, ("sentiment", "pos"): 0.5}
-    rng = np.random.default_rng(3)
+    # ...and on the chart side, momentum readings matter 1.6x more than scored and VIX readings 0.4x.
+    tech_hidden = {"momentum": 1.6, "volatility": 0.4}
+    tech_weights = {"trend": 0.30, "momentum": 0.20, "short_term": 0.15, "support_resistance": 0.20, "volatility": 0.15}
+    rng = np.random.default_rng(seed)
     model = learning.default_model()
     model["log"] = []
     preds, price = [], 480.0
@@ -114,18 +118,26 @@ def demo_learning_history(days: int = 120):
             score = int(rng.normal(0, 8)) if quiet else int(np.clip(rng.normal(0, 40), -95, 95))
             cats.append({"key": c.key, "score": score, "confidence": round(float(rng.uniform(0.4, 0.9)), 2),
                          "headline": _SAMPLE[c.key][2]})
-        tech = float(np.clip(rng.normal(0, 30), -80, 80))
+        from .technicals import TECH_PARTS
+
+        comps = [{"key": k, "name": TECH_PARTS[k], "weight": w, "detail": "",
+                  "score": round(float(np.clip(rng.normal(0, 45), -100, 100)), 1)} for k, w in tech_weights.items()]
+        tech = learning.scoring.tech_breakdown(comps)["score"]
+        true_tech = sum(c["score"] * tech_hidden.get(c["key"], 1.0) * c["weight"] for c in comps)
         true_mult = {c["key"]: c["score"] * hidden.get((c["key"], "pos" if c["score"] > 0 else "neg"), 1.0)
                      for c in cats}
         true_news = learning.scoring.news_composite(
             [{**c, "score": int(np.clip(true_mult[c["key"]], -100, 100))} for c in cats])
-        true_score = 0.6 * true_news + 0.4 * tech + rng.normal(0, 18)
+        true_score = 0.6 * true_news + 0.4 * true_tech + rng.normal(0, 18)
         em = float(rng.uniform(0.7, 1.2))
         ret = true_score / learning.POINTS_PER_EXPECTED_MOVE * em
         prev, price = price, price * (1 + ret / 100)
-        news, overall = learning.predict(cats, tech, model)
+        news, overall = learning.predict(cats, tech, model, comps)
         rec = {"target_date": day.isoformat(), "scanned_at": f"{day.isoformat()}T08:45:00-05:00",
-               "categories": cats, "news_score": news, "tech_score": round(tech, 1), "overall": overall,
+               "categories": cats, "news_score": news, "tech_score": learning.tech_score(comps, tech, model),
+               "tech_raw": tech, "tech_components": comps,
+               "tech_indicators": {"rsi14": round(50 + comps[1]["score"] / 4, 1), "vix": round(16 - comps[4]["score"] / 10, 1)},
+               "overall": overall,
                "label": learning.label_for(overall), "spy_at_scan": round(prev, 2), "expected_move_pct": round(em, 3),
                "learned": True}
         act = learning.actual_score(ret, em)

@@ -20,7 +20,7 @@ from .config import FRONTEND_DIR, settings
 from .demo_data import sample_brief, sample_news_watch
 from .market_calendar import is_trading_day
 from .market_data import get_daily, intraday_chart, latest_quote
-from .technicals import analyze
+from .technicals import analyze, label_for
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("spy-desk")
@@ -123,6 +123,15 @@ def build_dashboard() -> dict:
     model = current_model()
     blend = model["blend"]
     news = scoring.news_composite(brief["categories"], model["multipliers"]) if brief else 0.0
+    # The technical score with the weights learned per part (trend, momentum, ...); the SPY page
+    # shows both this and the plain score.
+    tmult = model.get("tech_multipliers", {})
+    for c in tech["components"]:
+        m = tmult.get(c.get("key"), {})
+        c["learned"] = m.get("pos" if c["score"] > 0 else "neg", 1.0) if c["score"] else 1.0
+    tech["score_raw"] = tech["score"]
+    tech["score"] = scoring.tech_breakdown(tech["components"], tmult)["score"]
+    tech["label"] = label_for(tech["score"])
     overall = scoring.overall_score(news, tech["score"], blend["news"], blend["technicals"])
     align = scoring.alignment(news, tech["score"])
     stale = bool(brief) and brief["generated_at"][:10] != today.isoformat()

@@ -559,9 +559,12 @@ function renderSpy(t) {
   renderPriceChart(true);
 
   setScore($("techScore2"), t.score);
-  $("trendText").textContent = `${t.label} · ${t.trend}`;
+  const learnedNote = t.score_raw != null && Math.round(t.score_raw) !== Math.round(t.score)
+    ? ` · ${signed(t.score_raw)} before learned weights` : "";
+  $("trendText").textContent = `${t.label} · ${t.trend}${learnedNote}`;
   $("components").innerHTML = t.components.map((c) => `
-    <div class="comp"><div class="comp-head"><span>${esc(c.name)} <span class="muted small">(${Math.round(c.weight * 100)}%)</span></span>
+    <div class="comp"><div class="comp-head"><span>${esc(c.name)} <span class="muted small">(${Math.round(c.weight * 100)}%)</span>
+      ${c.learned != null && Math.abs(c.learned - 1) >= 0.02 ? `<span class="learned-chip" title="Learned from the score history: this part's ${c.score > 0 ? "bullish" : "bearish"} readings count ×${fmt(c.learned, 2)}">learned ×${fmt(c.learned, 2)}</span>` : ""}</span>
       <strong class="${tone(c.score)}-text">${signed(c.score)}</strong></div>
       <div class="div-bar"><div class="mid"></div><div class="fill ${c.score >= 0 ? "pos" : "neg"}" style="width:${Math.abs(c.score) / 2}%"></div></div>
       <div class="comp-detail">${esc(c.detail)}</div></div>`).join("");
@@ -797,7 +800,7 @@ const pct = (v) => (v == null ? "–" : `${Math.round(v)}%`);
 function renderHistoryTab(h) {
   const st = h.stats, graded = h.predictions.filter((p) => p.outcome);
   $("histNote").textContent = h.demo
-    ? "DEMO: 120 simulated days. The simulated market secretly reacts 1.7× harder to bearish geopolitical news, 1.4× harder to bullish earnings and half as much to bullish sentiment. The weights move toward those values gradually; with noisy daily moves, rarer kinds of news (like war) take months of data to show up."
+    ? "DEMO: a year (250 days) of simulated scans. The simulated market secretly reacts 1.7× harder to bearish geopolitical news, 1.4× harder to bullish earnings, half as much to bullish sentiment, 1.6× harder to momentum and only 0.4× to VIX readings. The weights move toward those values gradually; daily moves are noisy, so the other weights wander a little too, and rarer kinds of news take months to show up."
     : "Every scan is saved as a prediction, graded after the close against what SPY actually did, and used to adjust the weights. Scan before the open for the cleanest grading.";
   $("learnReset").disabled = h.demo;
 
@@ -833,6 +836,12 @@ function renderHistoryTab(h) {
       const m = h.model.multipliers[c.key] || { pos: 1, neg: 1 };
       return `<tr><td>${esc(names[c.key])}</td><td>${multCell(m.neg)}</td><td>${multCell(m.pos)}</td></tr>`;
     }).join("");
+  const tm = h.model.tech_multipliers || {};
+  $("techWeightsTable").innerHTML = `<tr><th>Chart part</th><th>Bearish reading</th><th>Bullish reading</th></tr>` +
+    (h.tech_parts || []).map((c) => {
+      const m = tm[c.key] || { pos: 1, neg: 1 };
+      return `<tr><td>${esc(c.name)}</td><td>${multCell(m.neg)}</td><td>${multCell(m.pos)}</td></tr>`;
+    }).join("");
   const b = h.model.blend;
   $("blendRow").innerHTML = `<h4>News vs. chart</h4><div>News <strong>${Math.round(b.news * 100)}%</strong> · SPY technicals <strong>${Math.round(b.technicals * 100)}%</strong>
     <span class="muted small">· ${h.model.updates || 0} learning update${h.model.updates === 1 ? "" : "s"}</span></div>`;
@@ -862,6 +871,22 @@ function renderHistoryTab(h) {
 }
 
 const predRegistry = new Map();
+function techBreakdownHtml(p) {
+  if (!p.tech_components?.length) {
+    return `<p class="muted small">Technical score ${signed(p.tech_score)}. The breakdown by part wasn't saved for this day (predictions save it from the update that added it).</p>`;
+  }
+  const raw = p.tech_raw ?? p.tech_score;
+  const I = p.tech_indicators || {};
+  const ind = [["RSI", I.rsi14, 1], ["MACD hist", I.macd_hist, 3], ["VIX", I.vix, 1], ["SMA 20", I.sma20, 2],
+    ["SMA 50", I.sma50, 2], ["SMA 200", I.sma200, 2]].filter(([, v]) => v != null)
+    .map(([k, v, d]) => `${k} ${fmt(v, d)}`).join(" · ");
+  return `<div class="numbers">Score ${signed(p.tech_score)}${Math.round(raw) !== Math.round(p.tech_score) ? ` (${signed(raw)} before learned weights)` : ""}${p.tech_trend ? ` · ${esc(p.tech_trend)}` : ""}</div>
+    <table class="kv">${p.tech_components.map((c) => `<tr><td>${esc(c.name)} <span class="muted small">(${Math.round(c.weight * 100)}%)</span>
+      ${c.detail ? `<div class="muted small">${esc(c.detail)}</div>` : ""}</td>
+      <td><strong class="${tone(c.score)}-text">${signed(c.score)}</strong></td></tr>`).join("")}</table>
+    ${ind ? `<div class="muted small" style="margin-top:6px">${esc(ind)}</div>` : ""}`;
+}
+
 function openPrediction(p, anchor) {
   const names = Object.fromEntries((state.hist?.categories || []).map((c) => [c.key, c.name]));
   const o = p.outcome;
@@ -874,7 +899,9 @@ function openPrediction(p, anchor) {
        <strong class="${tone(o.actual_score)}-text">${signed(o.actual_score)} ${esc(o.actual_label)}</strong>.
        Error ${signed(o.error)} · <span class="hit ${o.direction_hit ? "yes" : "no"}">${o.direction_hit ? "✓ right call" : "✗ wrong call"}</span></p>`
       : `<p class="muted">Not graded yet – waiting for the close on this day.</p>`}
-    <h4>Category scores at the time</h4>
+    <h4>SPY technicals at the time</h4>
+    ${techBreakdownHtml(p)}
+    <h4>News category scores at the time</h4>
     <table class="kv">${p.categories.map((c) => `<tr><td>${esc(names[c.key] || c.key)}<div class="muted small">${esc(c.headline || "")}</div></td>
       <td><strong class="${tone(c.score)}-text">${signed(c.score)}</strong></td></tr>`).join("")}</table>
     ${p.adjustments ? `<h4>What the model learned</h4>${p.adjustments.length

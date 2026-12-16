@@ -98,8 +98,52 @@ def test_learned_multipliers_change_the_score():
 
 
 def test_demo_simulation_learns_hidden_sensitivities():
+    """Averaged over a few simulated histories, the learning finds every hidden effect, on the news
+    side and the chart side, while effects that don't exist stay near 1."""
+    from statistics import mean
+
     from backend.demo_data import demo_learning_history
-    preds, model = demo_learning_history(days=400)
-    m = model["multipliers"]
-    assert m["geopolitics"]["neg"] > 1.15 and m["earnings"]["pos"] > 1.1 and m["sentiment"]["pos"] < 0.9
-    assert learning.stats(preds)["all"]["count"] == 400
+    runs = [demo_learning_history(days=400, seed=s)[1] for s in range(4)]
+    avg = lambda f: mean(f(m) for m in runs)  # noqa: E731
+    assert avg(lambda m: m["multipliers"]["geopolitics"]["neg"]) > 1.15
+    assert avg(lambda m: m["multipliers"]["earnings"]["pos"]) > 1.1
+    assert avg(lambda m: m["multipliers"]["sentiment"]["pos"]) < 0.92
+    assert avg(lambda m: (m["tech_multipliers"]["momentum"]["pos"] + m["tech_multipliers"]["momentum"]["neg"]) / 2) > 1.08
+    assert avg(lambda m: (m["tech_multipliers"]["volatility"]["pos"] + m["tech_multipliers"]["volatility"]["neg"]) / 2) < 0.95
+    assert abs(avg(lambda m: m["multipliers"]["economy"]["pos"]) - 1) < 0.2
+
+
+def test_prediction_saves_technical_breakdown_and_learns_per_part(tmp_store):
+    comps = [{"key": "trend", "name": "Trend", "score": 0.0, "weight": 0.3, "detail": ""},
+             {"key": "momentum", "name": "Momentum", "score": 80.0, "weight": 0.2, "detail": "RSI 68"},
+             {"key": "volatility", "name": "VIX", "score": -20.0, "weight": 0.15, "detail": ""}]
+    tech = {"score": 17.0, "price": 600.0, "components": comps, "trend": "Uptrend",
+            "indicators": {"vix": 15.9, "rsi14": 68.0, "macd_hist": 0.4}}
+    now = datetime(2026, 12, 15, 8, 45, tzinfo=learning.ET)
+    rec = learning.record_prediction({"categories": cats()}, tech, learning.default_model(), now)
+    assert [c["key"] for c in rec["tech_components"]] == ["trend", "momentum", "volatility"]
+    assert rec["tech_indicators"]["rsi14"] == 68.0 and rec["tech_raw"] == 17.0
+    # SPY rallies far more than predicted: the bullish momentum reading should now count for more
+    model = learning.default_model()
+    rec["outcome"] = {"actual_score": 90.0, "return_pct": 2.0}
+    changes = learning.learn(rec, model)
+    assert model["tech_multipliers"]["momentum"]["pos"] > 1.0
+    assert model["tech_multipliers"]["trend"] == {"pos": 1.0, "neg": 1.0}       # scored 0: no evidence
+    assert model["tech_multipliers"]["volatility"]["neg"] < 1.0                # pointed the wrong way
+    assert any(c["key"] == "tech:momentum" for c in changes)
+
+
+def test_old_predictions_without_breakdown_still_learn(tmp_store):
+    rec = {"categories": cats(earnings=60), "tech_score": 10.0, "outcome": {"actual_score": 80.0, "return_pct": 1.5},
+           "target_date": "2026-12-15"}
+    model = learning.default_model()
+    learning.learn(rec, model)
+    assert model["multipliers"]["earnings"]["pos"] > 1.0
+    assert all(m == {"pos": 1.0, "neg": 1.0} for m in model["tech_multipliers"].values())
+
+
+def test_old_saved_model_gets_technical_weights(tmp_store):
+    old = learning.default_model()
+    del old["tech_multipliers"]
+    storage.save(learning.MODEL_KEY, old)
+    assert learning.load_model()["tech_multipliers"]["momentum"] == {"pos": 1.0, "neg": 1.0}

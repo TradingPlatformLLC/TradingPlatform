@@ -101,3 +101,18 @@ def trade_bias(score: float, align: dict, expected_move: dict | None, high_impac
         "expected_move": expected_move,
         "disclaimer": "Decision support only, not financial advice. Options can lose 100% of premium.",
     }
+
+
+def tech_breakdown(components: list[dict], multipliers: dict | None = None) -> dict:
+    """The technical score with learned per-part multipliers (pos for a bullish reading, neg for a
+    bearish one). Without multipliers this is the plain weighted average the SPY page shows."""
+    total_w = sum(c["weight"] for c in components) or 1.0
+    adjusted, weights = {}, {}
+    for c in components:
+        key = c.get("key") or c["name"]
+        m = (multipliers or {}).get(key, {})
+        mult = m.get("pos" if c["score"] > 0 else "neg", 1.0) if c["score"] else 1.0
+        adjusted[key] = c["score"] * mult
+        weights[key] = c["weight"] / total_w
+    score = sum(adjusted[k] * weights[k] for k in adjusted)
+    return {"score": round(max(-100.0, min(100.0, score)), 1), "adjusted": adjusted, "weights": weights}
