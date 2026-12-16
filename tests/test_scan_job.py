@@ -16,7 +16,7 @@ def stubs(tmp_path, monkeypatch):
         return None
 
     monkeypatch.setattr(llm, "check_ready", ready)
-    monkeypatch.setattr(main, "spy_technicals", lambda: {"score": 10})
+    monkeypatch.setattr(main, "spy_technicals", lambda force=False: {"score": 10})
     monkeypatch.setattr(main, "technical_summary", lambda t: "SPY")
     monkeypatch.setattr(main.calendar_service, "events_on", lambda d: [])
     saved = []

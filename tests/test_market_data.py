@@ -1,0 +1,70 @@
+"""Today's daily bar and the live quote come from 1-minute bars, extended hours included."""
+
+from datetime import datetime
+
+import pandas as pd
+
+from backend.market_data import ET, apply_intraday
+
+
+def daily(last_day="2026-12-15", close=600.0):
+    idx = pd.to_datetime(["2026-12-12", last_day])
+    return pd.DataFrame({"Open": [590.0, 595.0], "High": [596.0, 601.0], "Low": [589.0, 594.0],
+                         "Close": [595.0, close], "Volume": [1e6, 1e6]}, index=idx)
+
+
+def minutes(*rows):
+    """rows: (\"YYYY-MM-DD HH:MM\", price) in New York time."""
+    idx = pd.DatetimeIndex([pd.Timestamp(t, tz=ET) for t, _ in rows])
+    px = [p for _, p in rows]
+    return pd.DataFrame({"Open": px, "High": [p + 0.5 for p in px], "Low": [p - 0.5 for p in px],
+                         "Close": px, "Volume": [1000] * len(px)}, index=idx)
+
+
+def test_regular_session_adds_todays_bar_when_daily_lags():
+    now = datetime(2026, 12, 16, 10, 31, tzinfo=ET)
+    df, q = apply_intraday(daily(), minutes(("2026-12-16 08:00", 601.0), ("2026-12-16 09:30", 602.0),
+                                             ("2026-12-16 10:30", 606.0)), now)
+    assert df.index[-1] == pd.Timestamp("2026-12-16")
+    last = df.iloc[-1]
+    assert last["Close"] == 606.0 and last["Open"] == 602.0  # pre-market bar not in the daily bar
+    assert last["High"] == 606.5 and last["Low"] == 601.5
+    assert q["session"] == "regular" and q["price"] == 606.0
+    assert q["ref_close"] == 600.0 and q["change_pct"] == 1.0
+
+
+def test_stale_daily_bar_for_today_is_updated():
+    now = datetime(2026, 12, 16, 11, 0, tzinfo=ET)
+    d = daily()
+    d.loc[pd.Timestamp("2026-12-16")] = {"Open": 603.0, "High": 604.0, "Low": 602.0, "Close": 603.5, "Volume": 5e5}
+    df, q = apply_intraday(d, minutes(("2026-12-16 09:30", 603.0), ("2026-12-16 10:59", 597.0)), now)
+    assert len(df) == 3 and df.iloc[-1]["Close"] == 597.0
+    assert df.iloc[-1]["Open"] == 603.0 and df.iloc[-1]["High"] == 604.0 and df.iloc[-1]["Low"] == 596.5
+
+
+def test_pre_market_quote_compares_with_previous_close_and_keeps_daily_bars():
+    now = datetime(2026, 12, 16, 8, 15, tzinfo=ET)
+    df, q = apply_intraday(daily(), minutes(("2026-12-15 15:59", 600.0), ("2026-12-16 08:14", 597.0)), now)
+    assert df.index[-1] == pd.Timestamp("2026-12-15")      # no bar for today until the open
+    assert q["session"] == "pre-market" and q["price"] == 597.0 and q["change_pct"] == -0.5
+
+
+def test_after_hours_quote_compares_with_todays_close():
+    now = datetime(2026, 12, 15, 17, 0, tzinfo=ET)
+    df, q = apply_intraday(daily(), minutes(("2026-12-15 15:59", 600.0), ("2026-12-15 16:55", 603.0)), now)
+    assert q["session"] == "after-hours" and q["ref_close"] == 600.0 and q["change_pct"] == 0.5
+
+
+def test_no_intraday_data_leaves_daily_alone():
+    d = daily()
+    df, q = apply_intraday(d, pd.DataFrame())
+    assert q is None and df.equals(d)
+
+
+def test_official_daily_close_wins_once_the_session_is_over():
+    now = datetime(2026, 12, 16, 17, 30, tzinfo=ET)
+    d = daily()
+    d.loc[pd.Timestamp("2026-12-16")] = {"Open": 603.0, "High": 604.0, "Low": 596.0, "Close": 598.12, "Volume": 9e7}
+    df, q = apply_intraday(d, minutes(("2026-12-16 15:59", 598.0), ("2026-12-16 17:29", 599.0)), now)
+    assert df.iloc[-1]["Close"] == 598.12
+    assert q["session"] == "after-hours" and q["ref_close"] == 598.12

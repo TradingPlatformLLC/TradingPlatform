@@ -19,7 +19,7 @@ from . import calendar_service, learning, news_watch, scoring, storage
 from .config import FRONTEND_DIR, settings
 from .demo_data import sample_brief, sample_news_watch
 from .market_calendar import is_trading_day
-from .market_data import get_daily
+from .market_data import get_daily, latest_quote
 from .technicals import analyze
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -29,17 +29,18 @@ ET = ZoneInfo("America/New_York")
 scan_state: dict = {"running": False, "status": "idle", "step": 0, "total": 0, "message": "", "error": None,
                     "started_at": None, "finished_at": None}
 calendar_state: dict = {"running": False, "error": None}
-quick_state: dict = {"running": False, "last_run": None, "error": None}
+quick_state: dict = {"running": False, "last_run": None, "prices_at": None, "error": None}
 FRESH_SCAN_MINUTES = 60  # a full scan younger than this isn't repeated at start-up or by the auto scan
 
 
 # ---------------------------------------------------------------- building blocks
 
-def spy_technicals() -> dict:
-    spy, src = get_daily(settings.ticker)
-    vix, _ = get_daily("^VIX")
+def spy_technicals(force: bool = False) -> dict:
+    spy, src = get_daily(settings.ticker, force)
+    vix, _ = get_daily("^VIX", force)
     report = analyze(spy, vix).to_dict()
     report["data_source"] = src
+    report["quote"] = latest_quote(settings.ticker) if src != "demo" else None
     return report
 
 
@@ -182,7 +183,7 @@ async def run_scan_job() -> None:
             if not (cal.get("updated_at") or "").startswith(today_et().isoformat()):
                 scan_state["message"] = "Refreshing calendar"
                 await run_calendar_job()
-            tech = await asyncio.to_thread(spy_technicals)
+            tech = await asyncio.to_thread(spy_technicals, True)
             events = calendar_service.events_on(today_et())
             brief = await run_scan(technical_summary(tech), events, progress)
             scan_state["message"] = "Saving results and updating score history"
@@ -218,7 +219,8 @@ async def run_quick_update() -> None:
     quick_state.update(running=True, error=None)
     try:
         if not settings.demo_mode:
-            await asyncio.to_thread(spy_technicals)  # refreshes the SPY/VIX cache
+            await asyncio.to_thread(spy_technicals, True)  # fresh SPY/VIX download, not the cache
+            quick_state["prices_at"] = datetime.now(ET).isoformat()  # lets the page show new prices right away
             cal = storage.load("calendar") or {}
             if not (cal.get("updated_at") or "").startswith(today_et().isoformat()):
                 await run_calendar_job()
