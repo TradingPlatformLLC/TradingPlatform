@@ -38,18 +38,39 @@ async def check_ready() -> None:
         raise LLMUnavailable(f"Ollama model '{wanted}' isn't installed. Run: ollama pull {wanted}")
 
 
+_think_supported = True  # flipped off if the model rejects the think setting
+
+
+def _think_value():
+    if not _think_supported or settings.ollama_think not in {"on", "off", "true", "false"}:
+        return None
+    return settings.ollama_think in {"on", "true"}
+
+
+async def _chat(messages: list[dict], schema: dict):
+    global _think_supported
+    from ollama import ResponseError
+
+    kwargs = dict(model=settings.ollama_model, messages=messages, format=schema,
+                  options={"temperature": 0.2, "num_ctx": settings.ollama_num_ctx}, keep_alive="15m")
+    think = _think_value()
+    try:
+        return await _client().chat(**kwargs, **({} if think is None else {"think": think}))
+    except ResponseError as exc:
+        if think is None or "think" not in str(exc).lower():
+            raise
+        # This model doesn't support the thinking switch: remember that and call it plainly.
+        log.info("model %s does not accept the think setting; continuing without it", settings.ollama_model)
+        _think_supported = False
+        return await _client().chat(**kwargs)
+
+
 async def structured(system: str, prompt: str, model_cls: type[T], retries: int = 2) -> T:
     """Ask the local model for JSON matching `model_cls`, retrying if the output doesn't validate."""
     messages = [{"role": "system", "content": system}, {"role": "user", "content": prompt}]
     last_err: Exception | None = None
     for _ in range(retries + 1):
-        resp = await _client().chat(
-            model=settings.ollama_model,
-            messages=messages,
-            format=model_cls.model_json_schema(),
-            options={"temperature": 0.2, "num_ctx": settings.ollama_num_ctx},
-            keep_alive="15m",
-        )
+        resp = await _chat(messages, model_cls.model_json_schema())
         content = resp.message.content or ""
         try:
             return model_cls.model_validate(json.loads(content))
