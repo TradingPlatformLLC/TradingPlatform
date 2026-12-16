@@ -45,7 +45,8 @@
     <section id="tab-dashboard" class="tabpane active">
       <div class="hero">
         <div class="card verdict" id="verdictCard">
-          <div class="card-title">Overall day score</div>
+          <div class="card-title card-title-row">Overall day score
+            <button type="button" class="ask-btn" data-ask="Why is today's overall day score what it is? Walk me through the news and chart parts.">Ask AI why</button></div>
           <div class="verdict-row">
             <div class="big-score" id="overallScore">–</div>
             <div>
@@ -220,6 +221,31 @@
     </div>
     <div class="bubble-arrow" id="bubbleArrow" hidden></div>
   </div>
+  <!-- ============ ASK AI CHAT ============ -->
+  <button class="chat-fab" id="chatFab" aria-label="Ask AI about the scores" title="Ask the AI why it scored something">
+    <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <path d="M21 12a8 8 0 0 1-11.6 7.1L4 20.5l1.4-4.9A8 8 0 1 1 21 12z"/><path d="M9 10h6M9 13.5h4"/>
+    </svg>
+    <span>Ask AI</span>
+  </button>
+  <aside class="chat-panel" id="chatPanel" role="dialog" aria-label="Ask AI" hidden>
+    <div class="chat-head">
+      <div>
+        <div class="chat-title">Ask AI</div>
+        <div class="chat-sub" id="chatSub">Ollama · sees what's on your screen</div>
+      </div>
+      <div class="chat-head-btns">
+        <button class="chat-hbtn" id="chatNew" title="Start a new conversation">New chat</button>
+        <button class="chat-hbtn x" id="chatClose" aria-label="Close chat" title="Close">×</button>
+      </div>
+    </div>
+    <div class="chat-log" id="chatLog" aria-live="polite"></div>
+    <form class="chat-form" id="chatForm">
+      <textarea id="chatInput" rows="1" placeholder="Ask why something scored the way it did…" aria-label="Your question"></textarea>
+      <button class="btn primary" id="chatSend" type="submit">Send</button>
+    </form>
+  </aside>
+
   <script src="/static/candles.js"></script>
   <script src="/static/app.js"></script>
 </body>

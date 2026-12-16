@@ -25,6 +25,21 @@ your own computer.
 **SPY Analysis** — candlestick chart (green up, red down) you can switch between **1 Day** (5-minute candles, pre-market/after-hours shaded), **1 Week** (last 5 sessions, 15-minute) and **120 Sessions** (daily). It shows support & resistance, session high/low, prior-day high/low and previous close, and the chart's own gear turns indicators on and off: SMA 20/50/200, EMA 9/21, Bollinger Bands, VWAP, volume, pre-market high/low, or a line chart instead of candles. Also: technical score breakdown, signals
 (support breaks, breakouts, MA crosses, VIX spikes), key levels and indicators.
 
+Each technical part has a **How it got …** link that lists every rule that added or took away points
+(e.g. "Price is below the EMA9: -30 pts"), so you can see exactly where a score like -100 comes from.
+
+**Ask AI** — the blue **Ask AI** button in the bottom-right corner opens a chat with your local
+Ollama model. Ask it why something scored the way it did ("Why is Short-term at -100?", "Why did you
+score geopolitics -35?", "Why was Tuesday's prediction wrong?"). The **Ask AI why** buttons on each
+SPY chart part, each news category pop-up, the overall day score and each Score History prediction
+ask that question for you. With every question the model is sent everything the app is showing:
+the news scores with its own reasoning from the scan, the exact rule-by-rule points behind each
+chart part, the indicator values and levels, the learned weights and recent graded predictions, so
+it explains the real numbers rather than guessing. Answers appear as they're written; **Stop** cuts
+one short, **New chat** starts over, and the conversation is kept if you refresh the page. If a full
+scan is running, answers wait until Ollama is free. Turning AI thinking off in Settings makes
+answers come back faster.
+
 **Calendar** — month view and list of market-moving dates: CPI/PPI/PCE, jobs, FOMC, mega-cap
 earnings, OPEX and quad witching, market holidays and early closes.
 
@@ -164,6 +179,7 @@ backend/
   news_agent.py       collect news per category -> score each with Ollama -> write the brief
   news_sources.py     Google News RSS + Yahoo Finance news collection
   llm.py              Ollama calls with JSON output validated against Pydantic models
+  chat.py             "Ask AI" chat: snapshot of every score and rule, streamed Ollama answers
   calendar_service.py earnings dates + weekly economic releases, merged with computed dates
   market_calendar.py  NYSE holidays, early closes, OPEX/quad witching, FOMC dates
   technicals.py       SPY indicators, support/resistance, technical score
@@ -180,4 +196,5 @@ Run the tests with `pytest`.
 
 ## API
 `GET /api/dashboard` · `POST /api/scan` · `GET /api/scan` · `GET /api/spy` ·
-`GET /api/calendar?days=60` · `POST /api/calendar/refresh` · `GET /api/history`
+`GET /api/calendar?days=60` · `POST /api/calendar/refresh` · `GET /api/history` ·
+`POST /api/chat` (streams the answer as newline-separated JSON)

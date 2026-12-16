@@ -103,7 +103,7 @@ def target_day(now: datetime) -> date:
 def record_prediction(brief: dict, tech: dict, model: dict, now: datetime | None = None) -> dict:
     now = now or datetime.now(ET)
     comps = [{"key": c.get("key") or c["name"], "name": c["name"], "score": c["score"], "weight": c["weight"],
-              "detail": c.get("detail", "")} for c in tech.get("components", [])]
+              "detail": c.get("detail", ""), "reasons": c.get("reasons", [])} for c in tech.get("components", [])]
     news, overall = predict(brief["categories"], tech["score"], model, comps)
     vix = tech.get("indicators", {}).get("vix")
     rec = {
