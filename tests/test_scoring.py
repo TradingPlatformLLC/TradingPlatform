@@ -28,6 +28,11 @@ def test_overall_and_divergence_damping():
     assert alignment(60, -40)["status"] == "divergent"
     assert alignment(50, 30)["status"] == "confirmed"
     assert alignment(5, -5)["status"] == "neutral"
+    # a side within ±15 of zero is flat: it can't confirm or contradict the other
+    assert alignment(20, -1.5)["status"] == "unconfirmed" and "DIVERGENCE" not in alignment(20, -1.5)["text"]
+    assert alignment(50, 2)["status"] == "unconfirmed"
+    assert alignment(3, -40)["status"] == "unconfirmed" and "CHART-LED" in alignment(3, -40)["text"]
+    assert alignment(15, -15)["status"] == "divergent"
 
 
 def test_bias():

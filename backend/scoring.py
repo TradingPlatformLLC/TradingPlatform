@@ -44,17 +44,35 @@ def news_composite(category_scores: list[dict], multipliers: dict | None = None)
     return news_breakdown(category_scores, multipliers)["score"]
 
 
+ALIGN_MIN = 15  # a side counts as pointing somewhere only from ±15; closer to 0 it's "flat"
+
+
 def alignment(news: float, tech: float) -> dict:
-    """Does SPY's price action confirm what the news says?"""
-    if abs(news) < 15 and abs(tech) < 15:
+    """Does SPY's price action confirm what the news says?
+
+    Only a side at least ALIGN_MIN from zero counts as pointing a direction, the same threshold the
+    overall score uses before it marks a day divergent, so a chart at -1 never "disagrees" with news."""
+    def side(x: float) -> str:
+        return "positive" if x > 0 else "negative"
+
+    news_on, tech_on = abs(news) >= ALIGN_MIN, abs(tech) >= ALIGN_MIN
+    if not news_on and not tech_on:
         return {"status": "neutral", "text": "News and price action are both muted – expect chop / range trading."}
-    if (news >= 0) == (tech >= 0):
+    if news_on and tech_on and (news > 0) == (tech > 0):
         return {"status": "confirmed",
                 "text": "SPY technicals CONFIRM the news read – higher conviction in the "
                         f"{'bullish' if news + tech > 0 else 'bearish'} bias."}
-    return {"status": "divergent",
-            "text": f"DIVERGENCE: news is {'positive' if news > 0 else 'negative'} but SPY's chart is "
-                    f"{'positive' if tech > 0 else 'negative'}. Lower conviction – size down or wait for confirmation."}
+    if news_on and tech_on:
+        return {"status": "divergent",
+                "text": f"DIVERGENCE: news is {side(news)} but SPY's chart is {side(tech)}. Lower "
+                        "conviction – size down or wait for confirmation."}
+    if news_on:
+        return {"status": "unconfirmed",
+                "text": f"NOT CONFIRMED YET: news is {side(news)} ({news:+.0f}) but SPY's chart is flat ({tech:+.0f}). "
+                        f"Wait for price to start moving {'up' if news > 0 else 'down'} before leaning on the news."}
+    return {"status": "unconfirmed",
+            "text": f"CHART-LED: SPY's chart is {side(tech)} ({tech:+.0f}) while the news is quiet ({news:+.0f}). "
+                    "The move has no clear news driver – it can fade without one."}
 
 
 def is_divergent(news: float, tech: float) -> bool:
