@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import time
 from typing import TypeVar
 
 from pydantic import BaseModel, ValidationError
@@ -41,6 +42,31 @@ async def check_ready() -> None:
 
 _think_supported = True  # flipped off if the model rejects the think setting
 
+# Timing of the model calls since the last reset_stats(), so a scan can say where its time went.
+stats = {"calls": 0, "seconds": 0.0, "tokens": 0, "gen_seconds": 0.0, "load_seconds": 0.0}
+
+
+def reset_stats() -> None:
+    stats.update(calls=0, seconds=0.0, tokens=0, gen_seconds=0.0, load_seconds=0.0)
+
+
+def _record(resp, seconds: float) -> None:
+    stats["calls"] += 1
+    stats["seconds"] += seconds
+    stats["tokens"] += getattr(resp, "eval_count", None) or 0
+    stats["gen_seconds"] += (getattr(resp, "eval_duration", None) or 0) / 1e9
+    stats["load_seconds"] += (getattr(resp, "load_duration", None) or 0) / 1e9
+
+
+async def warm_up() -> None:
+    """Load the model into memory (GPU) now, so the first real call doesn't wait for it.
+    Runs while the news is still downloading; a failure here is harmless."""
+    try:
+        await asyncio.wait_for(_client().generate(model=settings.ollama_model, prompt="", keep_alive="15m"),
+                               timeout=settings.ollama_timeout)
+    except Exception as exc:  # the real calls will report any problem
+        log.info("model warm-up skipped: %s", exc)
+
 
 def _think_value():
     """Thinking on/off from the gear menu (default: OLLAMA_THINK). OLLAMA_THINK=auto leaves it to the model."""
@@ -62,7 +88,10 @@ async def _chat(messages: list[dict], schema: dict, allow_think: bool = True):
     think = _think_value() if allow_think else (False if _think_value() is not None else None)
 
     async def call(**extra):
-        return await asyncio.wait_for(_client().chat(**kwargs, **extra), timeout=settings.ollama_timeout)
+        t0 = time.monotonic()
+        resp = await asyncio.wait_for(_client().chat(**kwargs, **extra), timeout=settings.ollama_timeout)
+        _record(resp, time.monotonic() - t0)
+        return resp
 
     try:
         return await call(**({} if think is None else {"think": think}))

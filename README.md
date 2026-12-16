@@ -196,8 +196,12 @@ window open while you use the app; close it to stop the app.
   is slower but more careful. Set it to `off` for faster scans, or `auto` to use the model's own
   default.
 - **Speed:** a scan is 9 model calls (one per category plus the summary). On a laptop this can
-  take a few minutes; a GPU makes it much faster. If you have spare GPU memory, raise
-  `OLLAMA_CONCURRENCY`.
+  take a few minutes; a GPU makes it much faster. While the headlines download, the model is
+  loaded into the graphics card, and the calendar and SPY charts are fetched at the same time as
+  the news is scored. When a scan finishes, the bar under the header shows where the time went
+  (news download, AI scoring, AI summary, model loading) and the AI's writing speed. On a recent
+  12 GB card a 9B model writes roughly 40+ words/s; far below that usually means part of the model
+  is running on the CPU (check `ollama ps`). If you have spare GPU memory, raise `OLLAMA_CONCURRENCY`.
 - **No stuck scans:** each model call may write at most `OLLAMA_MAX_TOKENS` tokens (thinking
   included) and take at most `OLLAMA_TIMEOUT` seconds. A call that hits either limit is retried
   with thinking off, so a model that keeps reasoning can't stall the scan. When a scan ends, the bar

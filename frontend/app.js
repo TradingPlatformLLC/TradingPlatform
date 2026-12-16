@@ -1162,6 +1162,20 @@ $("learnReset").onclick = async () => {
 function showError(msg) { $("errorBanner").textContent = msg; $("errorBanner").hidden = false; }
 
 let lastScanState = null;
+/* Where a full scan's time went: news download, the AI scoring the categories, the AI summary,
+   and how fast the model writes (a slow speed usually means it doesn't fit in the graphics card). */
+const secs = (x) => (x >= 60 ? `${Math.floor(x / 60)} min ${Math.round(x % 60)} s` : `${Math.round(x)} s`);
+function timingText(t) {
+  if (!t) return "";
+  const parts = [];
+  if (t.news_s != null) parts.push(`news download ${secs(t.news_s)}`);
+  if (t.scoring_s != null) parts.push(`news + AI scoring ${secs(t.scoring_s)}`);
+  if (t.summary_s != null) parts.push(`AI summary ${secs(t.summary_s)}`);
+  if (t.load_s >= 2) parts.push(`loading the model ${secs(t.load_s)}`);
+  if (t.tokens_per_s) parts.push(`AI speed ${Math.round(t.tokens_per_s)} words/s · ${t.tokens} written`);
+  return parts.length ? ` · ${parts.join(" · ")}` : "";
+}
+
 function renderScan(s) {
   lastScanState = s;
   const bar = $("scanBar");
@@ -1182,7 +1196,7 @@ function renderScan(s) {
     $("scanFill").style.width = "100%";
     $("scanMsg").textContent = `✓ Scan finished${at ? ` at ${at}` : ""}${dur} – ` + (s.history_kept_from
       ? `dashboard and scores are updated. Score History keeps today's first scan (${fmtTime(s.history_kept_from)})`
-      : "dashboard, scores and history are updated");
+      : "dashboard, scores and history are updated") + timingText(s.timing);
   } else if (s.status === "failed") {
     $("scanMsg").textContent = "✕ Scan failed – see the message above";
   } else if (s.status === "skipped") {

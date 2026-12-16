@@ -26,7 +26,8 @@ def stubs(tmp_path, monkeypatch):
 
 
 def test_scan_ends_finished_with_full_bar(monkeypatch, stubs):
-    async def fake_scan(summary, events, progress):
+    async def fake_scan(context, progress):
+        summary, events = await context
         for i in range(1, 9):
             progress(i, 10, f"Scored {i}")
         progress(8, 10, "Writing the daily summary")
@@ -42,7 +43,8 @@ def test_scan_ends_finished_with_full_bar(monkeypatch, stubs):
 
 
 def test_scan_failure_is_reported(monkeypatch):
-    async def broken(summary, events, progress):
+    async def broken(context, progress):
+        context.close()
         progress(8, 10, "Writing the daily summary")
         raise RuntimeError("local model did not return valid JSON")
 
