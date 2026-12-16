@@ -28,6 +28,13 @@ SETTLED = dtime(16, 15)  # after this, Yahoo's daily bar holds the official clos
 
 
 def _download(symbol: str, period: str = "2y") -> tuple[pd.DataFrame, dict | None, pd.DataFrame | None]:
+    from .yahoo import LOCK
+
+    with LOCK:  # one yfinance call at a time (see yahoo.py)
+        return _download_unlocked(symbol, period)
+
+
+def _download_unlocked(symbol: str, period: str) -> tuple[pd.DataFrame, dict | None, pd.DataFrame | None]:
     import yfinance as yf
 
     t = yf.Ticker(symbol)
@@ -134,6 +141,12 @@ def with_premarket(daily: pd.DataFrame, intraday: pd.DataFrame | None,
                                    "Volume": float(pre["Volume"].sum())}
     return df.sort_index(), {"session": "pre-market", "price": round(float(pre["Close"].iloc[-1]), 2),
                              "time": pre.index[-1].isoformat()}
+
+
+def has_intraday(symbol: str) -> bool:
+    """Whether the last download brought 1-minute bars (the 1 Day and 1 Week scores need them)."""
+    hit = _CACHE.get(symbol)
+    return bool(hit) and hit[3] is not None and not hit[3].empty
 
 
 def get_daily_now(symbol: str, force: bool = False) -> tuple[pd.DataFrame, str, dict | None]:

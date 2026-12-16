@@ -216,7 +216,10 @@ window open while you use the app; close it to stop the app.
 - **Speed:** a scan is 9 model calls (one per category plus the summary). On a laptop this can
   take a few minutes; a GPU makes it much faster. While the headlines download, the model is
   loaded into the graphics card, and the calendar and SPY charts are fetched at the same time as
-  the news is scored. When a scan finishes, the bar under the header shows where the time went
+  the news is scored (Yahoo Finance downloads still go one at a time, because the download library
+isn't safe to run in parallel; if the 1-minute data comes back empty the scan tries once more, and if
+a 1 Day or 1 Week score still can't be saved, Score History shows why when you point at the "–").
+When a scan finishes, the bar under the header shows where the time went
   (news download, AI scoring, AI summary, model loading) and the AI's writing speed. On a recent
   12 GB card a 9B model writes roughly 40+ tokens (word pieces) a second; far below that usually means part of the model
   is running on the CPU (check `ollama ps`). If you have spare GPU memory, raise `OLLAMA_CONCURRENCY`.

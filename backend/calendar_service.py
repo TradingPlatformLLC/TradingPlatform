@@ -87,11 +87,15 @@ def _earnings_dates(cal) -> list:
 def fetch_earnings(tickers: list[str] = EARNINGS_TICKERS) -> list[dict]:
     import yfinance as yf
 
+    from .yahoo import LOCK
+
     today = datetime.now(ET).date()
     out = []
     for sym in tickers:
         try:
-            dates = _earnings_dates(yf.Ticker(sym).calendar)
+            with LOCK:  # one yfinance call at a time (see yahoo.py)
+                cal = yf.Ticker(sym).calendar
+            dates = _earnings_dates(cal)
         except Exception as exc:
             log.warning("earnings lookup failed for %s: %s", sym, exc)
             continue
