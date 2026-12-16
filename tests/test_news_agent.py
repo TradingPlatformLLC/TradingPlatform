@@ -27,8 +27,20 @@ def test_run_scan_pipeline(monkeypatch):
     monkeypatch.setattr(news_sources, "collect", fake_collect)
     monkeypatch.setattr(llm, "check_ready", fake_ready)
     monkeypatch.setattr(llm, "structured", fake_structured)
+    order = []
+
+    async def fake_warm():
+        order.append("warm")
+
+    async def market():  # fetched while the news is scored; only needed for the summary
+        order.append("market")
+        return "SPY 600", []
+
+    monkeypatch.setattr(llm, "warm_up", fake_warm)
     steps = []
-    out = asyncio.run(news_agent.run_scan("SPY 600", [], lambda s, t, m: steps.append(m)))
+    out = asyncio.run(news_agent.run_scan(market(), lambda s, t, m: steps.append(m)))
+    assert order == ["warm", "market"]
+    assert set(out["timing"]) >= {"news_s", "scoring_s", "summary_s", "ai_calls"}
     by_key = {c["key"]: c for c in out["categories"]}
     assert [c["key"] for c in out["categories"]] == [c.key for c in CATEGORIES]
     assert by_key["earnings"]["score"] == 100                       # clamped
@@ -44,7 +56,7 @@ def test_scan_stops_early_when_ollama_missing(monkeypatch):
 
     monkeypatch.setattr(llm, "check_ready", not_ready)
     try:
-        asyncio.run(news_agent.run_scan("", []))
+        asyncio.run(news_agent.run_scan(None))
     except llm.LLMUnavailable as exc:
         assert "ollama pull" in str(exc)
     else:

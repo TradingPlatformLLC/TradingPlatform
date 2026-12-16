@@ -268,7 +268,7 @@ async def run_scan_job(trigger: str = "manual") -> None:
     if scan_state["running"]:
         return
     scan_state.update(running=True, status="running", step=0, total=0, message="Starting scan", error=None,
-                      trigger=trigger, history_kept_from=None,
+                      trigger=trigger, history_kept_from=None, timing=None,
                       started_at=datetime.now(ET).isoformat(), finished_at=None)
 
     def progress(step: int, total: int, message: str) -> None:
@@ -282,13 +282,28 @@ async def run_scan_job(trigger: str = "manual") -> None:
             from . import llm
 
             await llm.check_ready()  # fail fast if Ollama isn't running, before slower steps
-            cal = storage.load("calendar") or {}
-            if not (cal.get("updated_at") or "").startswith(today_et().isoformat()):
-                scan_state["message"] = "Refreshing calendar"
-                await run_calendar_job()
-            tech = await asyncio.to_thread(spy_technicals, True)
-            events = calendar_service.events_on(today_et())
-            brief = await run_scan(technical_summary(tech), events, progress)
+
+            # The calendar and SPY's charts are only needed for the summary at the end, so they are
+            # fetched at the same time as the news is downloaded and scored.
+            async def fetch_market():
+                cal = storage.load("calendar") or {}
+                if not (cal.get("updated_at") or "").startswith(today_et().isoformat()):
+                    await run_calendar_job()
+                return await asyncio.to_thread(spy_technicals, True)
+
+            market = asyncio.create_task(fetch_market())
+
+            async def context():
+                t = await market
+                return technical_summary(t), calendar_service.events_on(today_et())
+
+            try:
+                brief = await run_scan(context(), progress)
+            finally:
+                if not market.done():
+                    market.cancel()
+            tech = await market
+            scan_state["timing"] = brief.get("timing")
             scan_state["message"] = "Saving results and updating score history"
             rec = await asyncio.to_thread(save_scan_results, brief, tech)
             if rec and rec.get("kept"):

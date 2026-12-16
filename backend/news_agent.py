@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
@@ -71,8 +72,10 @@ SYSTEM_SUMMARY = (
 )
 
 
-async def _score_category(cat: Category, now: datetime, sem: asyncio.Semaphore) -> dict:
+async def _score_category(cat: Category, now: datetime, sem: asyncio.Semaphore, timing: dict) -> dict:
+    t0 = time.monotonic()
     items, errors = await asyncio.to_thread(news_sources.collect, cat)
+    timing["news_s"] = max(timing.get("news_s", 0.0), time.monotonic() - t0)
     sources = [{"title": i["title"], "url": i["url"]} for i in items[:8] if i["url"]]
     if not items:
         return {"key": cat.key, "name": cat.name, "score": 0, "confidence": 0.0,
@@ -98,11 +101,17 @@ async def _score_category(cat: Category, now: datetime, sem: asyncio.Semaphore) 
             "sources": sources, "headline_count": len(items)}
 
 
-async def run_scan(technical_summary: str, todays_events: list[dict], progress=None) -> dict:
-    """Run the full scan. `progress(step, total, message)` is called as work completes."""
+async def run_scan(context, progress=None) -> dict:
+    """Run the full scan. `context` is an awaitable giving (technical_summary, todays_events); it is
+    only needed for the summary at the end, so the caller can gather it while the news is scored.
+    `progress(step, total, message)` is called as work completes."""
     from .config import settings
 
     await llm.check_ready()
+    started = time.monotonic()
+    llm.reset_stats()
+    warm = asyncio.create_task(llm.warm_up())  # load the model while the headlines download
+    timing: dict = {}
     now = datetime.now(ET)
     sem = asyncio.Semaphore(settings.ollama_concurrency)
     total = len(CATEGORIES) + 2  # categories, the summary, then saving (done by the caller)
@@ -111,7 +120,7 @@ async def run_scan(technical_summary: str, todays_events: list[dict], progress=N
 
     if progress:
         progress(0, total, "Collecting news and scoring categories")
-    tasks = [asyncio.create_task(_score_category(c, now, sem)) for c in CATEGORIES]
+    tasks = [asyncio.create_task(_score_category(c, now, sem, timing)) for c in CATEGORIES]
     for fut in asyncio.as_completed(tasks):
         r = await fut
         results[r["key"]] = r
@@ -119,6 +128,9 @@ async def run_scan(technical_summary: str, todays_events: list[dict], progress=N
         if progress:
             progress(done, total, f"Scored: {r['name']}")
     categories_out = [results[c.key] for c in CATEGORIES]
+    await warm
+    timing["scoring_s"] = time.monotonic() - started
+    technical_summary, todays_events = await context
 
     cat_txt = "\n\n".join(
         f"### {c['name']}: score {c['score']:+d} (confidence {c['confidence']:.1f})\n{c['headline']}\n"
@@ -141,7 +153,14 @@ async def run_scan(technical_summary: str, todays_events: list[dict], progress=N
     )
     if progress:
         progress(done, total, "Writing the daily summary")
+    t0 = time.monotonic()
     s = await llm.structured(SYSTEM_SUMMARY, prompt, DailySummary)
+    timing["summary_s"] = time.monotonic() - t0
+    st = llm.stats
+    timing.update(ai_calls=st["calls"], ai_s=round(st["seconds"], 1), load_s=round(st["load_seconds"], 1),
+                  tokens=st["tokens"], tokens_per_s=round(st["tokens"] / st["gen_seconds"], 1) if st["gen_seconds"] else None)
+    timing = {k: round(v, 1) if isinstance(v, float) else v for k, v in timing.items()}
+    log.info("scan timing: %s", timing)
     if progress:
         progress(done + 1, total, "Daily summary written")
     return {
@@ -152,4 +171,5 @@ async def run_scan(technical_summary: str, todays_events: list[dict], progress=N
         "watch_today": s.watch_today,
         "risks": s.risks,
         "categories": categories_out,
+        "timing": timing,
     }
