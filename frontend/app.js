@@ -30,6 +30,7 @@ document.querySelectorAll(".tab").forEach((b) => b.addEventListener("click", () 
   document.querySelectorAll(".tabpane").forEach((p) => p.classList.toggle("active", p.id === `tab-${b.dataset.tab}`));
   if (b.dataset.tab === "spy" && state.dash) renderSpy(state.dash.technicals);
   if (b.dataset.tab === "calendar") loadCalendar();
+  if (b.dataset.tab === "history") loadHistory();
 }));
 
 const state = { dash: null, cal: null, calMonth: null };
@@ -64,7 +65,8 @@ function renderDashboard(d) {
   $("overallLabel").textContent = `${o.label} day`;
   $("overallLabel").className = `verdict-label ${tone(o.score)}-text`;
   $("verdictCard").className = `card verdict ${tone(o.score) === "neutral" ? "" : tone(o.score)}`;
-  $("overallWeights").textContent = `News ${Math.round(o.weights.news * 100)}% · Technicals ${Math.round(o.weights.technicals * 100)}%`;
+  $("overallWeights").textContent = `News ${Math.round(o.weights.news * 100)}% · Technicals ${Math.round(o.weights.technicals * 100)}%`
+    + (o.learning_updates ? ` · learned from ${o.learning_updates} day${o.learning_updates === 1 ? "" : "s"}` : "");
   $("gaugeMarker").style.left = `${(o.score + 100) / 2}%`;
   $("alignment").className = `alignment ${o.alignment.status}`;
   $("alignment").textContent = o.alignment.text;
@@ -98,7 +100,6 @@ function renderDashboard(d) {
 
   renderEvents($("eventsToday"), d.events_today, false, "No scheduled events today.");
   renderEvents($("upcoming"), d.upcoming_high_impact, true, "Nothing high-impact in the next 14 days (refresh the calendar).");
-  renderHistory(d.history);
   renderCategories(br?.categories || []);
 }
 
@@ -195,15 +196,6 @@ function lineChart(el, rows, series, { zeroLine = false, yDomain = null, valueFm
       ev.clientX, ev.clientY);
   });
   hit.addEventListener("mouseleave", () => { xh.setAttribute("visibility", "hidden"); dots.innerHTML = ""; hideTip(); });
-}
-
-function renderHistory(hist) {
-  lineChart($("historyChart"), hist || [], [
-    { key: "overall", label: "Overall", color: "#efefef", width: 2 },
-    { key: "news", label: "News", color: "#338ced", width: 1.5 },
-    { key: "technical", label: "Technicals", color: "#e76624", width: 1.5 },
-  ], { zeroLine: true, yDomain: [-100, 100], valueFmt: (v) => signed(v) });
-  if (!hist || !hist.length) $("historyChart").innerHTML = "<div class='muted small'>Builds up as you run a scan each day.</div>";
 }
 
 /* ---------------- SPY tab ---------------- */
@@ -385,6 +377,116 @@ document.addEventListener("click", (ev) => {
   if (cell) openDay(cell.dataset.date);
 });
 
+/* ---------------- score history & learning ---------------- */
+async function loadHistory() {
+  try {
+    state.hist = await api("/api/history");
+    renderHistoryTab(state.hist);
+  } catch (e) { showError(`Could not load score history: ${e.message}`); }
+}
+
+const pct = (v) => (v == null ? "–" : `${Math.round(v)}%`);
+
+function renderHistoryTab(h) {
+  const st = h.stats, graded = h.predictions.filter((p) => p.outcome);
+  $("histNote").textContent = h.demo
+    ? "DEMO: 120 simulated days. The simulated market secretly reacts 1.7× harder to bearish geopolitical news, 1.4× harder to bullish earnings and half as much to bullish sentiment. The weights move toward those values gradually; with noisy daily moves, rarer kinds of news (like war) take months of data to show up."
+    : "Every scan is saved as a prediction, graded after the close against what SPY actually did, and used to adjust the weights. Scan before the open for the cleanest grading.";
+  $("learnReset").disabled = h.demo;
+
+  const improving = st.first_half && st.second_half
+    ? `${pct(st.first_half.hit_rate)} → ${pct(st.second_half.hit_rate)}` : "needs 10+ days";
+  const tiles = [
+    ["Days graded", st.all.count, st.pending ? `${st.pending} waiting for the close` : "none pending"],
+    ["Direction accuracy", pct(st.all.hit_rate), `${st.all.direction_hits}/${st.all.count} calls right`],
+    ["Last 20 days", pct(st.last20.hit_rate), st.last20.count ? `avg error ${fmt(st.last20.mean_abs_error, 0)} pts` : "—"],
+    ["Average error", st.all.mean_abs_error == null ? "–" : `${fmt(st.all.mean_abs_error, 0)} pts`, "predicted vs actual, -100..100 scale"],
+    ["Getting better?", improving, "accuracy, first half → second half"],
+  ];
+  $("histStats").innerHTML = tiles.map(([t, v, sub]) =>
+    `<div class="card"><div class="card-title">${esc(t)}</div><div class="tile-score">${esc(v)}</div><div class="muted small">${esc(sub)}</div></div>`).join("");
+
+  const series = [
+    { key: "predicted", label: "Predicted (overall score)", color: "#efefef", width: 2 },
+    { key: "actual", label: "Actual market move", color: "#338ced", width: 2 },
+  ];
+  $("histLegend").innerHTML = series.map((s) => `<span><i style="background:${s.color}"></i>${s.label}</span>`).join("");
+  const rows = graded.map((p) => ({ date: p.target_date, predicted: p.overall, actual: p.outcome.actual_score }));
+  if (rows.length) lineChart($("histChart"), rows, series, { zeroLine: true, yDomain: [-100, 100], valueFmt: (v) => signed(v) });
+  else $("histChart").innerHTML = "<div class='muted small' style='padding:40px 0'>No graded days yet. Run a scan before the open; after 4:15 PM ET that day it's graded against SPY's close and the weights start learning.</div>";
+
+  const names = Object.fromEntries(h.categories.map((c) => [c.key, c.name]));
+  const multCell = (m) => {
+    const dev = Math.max(-1, Math.min(1, Math.log(m) / Math.log(3))); // ×3 or ×1/3 fills the bar
+    return `<div class="mult"><div class="mult-bar"><div class="mid"></div><div class="fill ${dev >= 0 ? "up" : "down"}" style="width:${Math.abs(dev) * 50}%"></div></div>
+      <span>×${fmt(m, 2)}</span></div>`;
+  };
+  $("weightsTable").innerHTML = `<tr><th>Category</th><th>Bearish news</th><th>Bullish news</th></tr>` +
+    h.categories.map((c) => {
+      const m = h.model.multipliers[c.key] || { pos: 1, neg: 1 };
+      return `<tr><td>${esc(names[c.key])}</td><td>${multCell(m.neg)}</td><td>${multCell(m.pos)}</td></tr>`;
+    }).join("");
+  const b = h.model.blend;
+  $("blendRow").innerHTML = `<h4>News vs. chart</h4><div>News <strong>${Math.round(b.news * 100)}%</strong> · SPY technicals <strong>${Math.round(b.technicals * 100)}%</strong>
+    <span class="muted small">· ${h.model.updates || 0} learning update${h.model.updates === 1 ? "" : "s"}</span></div>`;
+
+  const log = (h.model.log || []).slice().reverse();
+  $("learnLog").innerHTML = log.length ? log.map((l) => `<div class="entry">
+      <strong>${esc(shortDate(l.target_date))}</strong> – predicted ${signed(l.predicted)}, actual ${signed(l.actual)} (SPY ${l.return_pct >= 0 ? "+" : ""}${fmt(l.return_pct, 2)}%)
+      ${l.changes.length ? `<ul>${l.changes.map((c) => `<li>${esc(c.text)}</li>`).join("")}</ul>` : `<div class="muted small">Prediction was close – no meaningful changes.</div>`}
+    </div>`).join("") : "<div class='muted small'>The model hasn't learned anything yet – it starts after the first graded day.</div>";
+
+  predRegistry.clear();
+  $("predTable").innerHTML = `<tr><th>Day</th><th>Prediction</th><th>SPY move</th><th>Actual</th><th>Error</th><th>Call</th></tr>` +
+    (h.predictions.slice().reverse().slice(0, state.showAllPreds ? undefined : 60).map((p) => {
+      predRegistry.set(p.target_date, p);
+      const o = p.outcome;
+      return `<tr class="clickable" data-pred="${esc(p.target_date)}" tabindex="0" role="button">
+        <td>${esc(shortDate(p.target_date))}</td>
+        <td><strong class="${tone(p.overall)}-text">${signed(p.overall)}</strong> <span class="muted small">${esc(p.label)}</span></td>
+        <td>${o ? `<span class="${o.return_pct >= 0 ? "bull-text" : "bear-text"}">${o.return_pct >= 0 ? "+" : ""}${fmt(o.return_pct, 2)}%</span>` : "<span class='muted'>waiting for close</span>"}</td>
+        <td>${o ? `<strong class="${tone(o.actual_score)}-text">${signed(o.actual_score)}</strong> <span class="muted small">${esc(o.actual_label)}</span>` : ""}</td>
+        <td>${o ? signed(o.error) : ""}</td>
+        <td>${o ? `<span class="hit ${o.direction_hit ? "yes" : "no"}">${o.direction_hit ? "✓ right" : "✗ wrong"}</span>` : ""}</td></tr>`;
+    }).join("") || `<tr><td colspan="6" class="muted">No predictions yet – run a morning scan.</td></tr>`)
+    + (h.predictions.length > 60 && !state.showAllPreds
+      ? `<tr><td colspan="6"><button class="btn" id="showAllPreds">Show all ${h.predictions.length} days</button></td></tr>` : "");
+  if ($("showAllPreds")) $("showAllPreds").onclick = () => { state.showAllPreds = true; renderHistoryTab(state.hist); };
+}
+
+const predRegistry = new Map();
+function openPrediction(p) {
+  const names = Object.fromEntries((state.hist?.categories || []).map((c) => [c.key, c.name]));
+  const o = p.outcome;
+  $("modalBody").innerHTML = `
+    <div class="meta"><span>Prediction for ${esc(new Date(p.target_date + "T12:00:00").toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric", year: "numeric" }))}</span></div>
+    <h3 id="modalTitle">Predicted <span class="${tone(p.overall)}-text">${signed(p.overall)} ${esc(p.label)}</span></h3>
+    <div class="numbers">News ${signed(p.news_score)} · SPY technicals ${signed(p.tech_score)}${p.expected_move_pct ? ` · expected move ±${fmt(p.expected_move_pct, 2)}%` : ""}</div>
+    <h4>What actually happened</h4>
+    ${o ? `<p>SPY closed at ${fmt(o.close, 2)} (${o.return_pct >= 0 ? "+" : ""}${fmt(o.return_pct, 2)}%), an actual score of
+       <strong class="${tone(o.actual_score)}-text">${signed(o.actual_score)} ${esc(o.actual_label)}</strong>.
+       Error ${signed(o.error)} · <span class="hit ${o.direction_hit ? "yes" : "no"}">${o.direction_hit ? "✓ right call" : "✗ wrong call"}</span></p>`
+      : `<p class="muted">Not graded yet – waiting for the close on this day.</p>`}
+    <h4>Category scores at the time</h4>
+    <table class="kv">${p.categories.map((c) => `<tr><td>${esc(names[c.key] || c.key)}<div class="muted small">${esc(c.headline || "")}</div></td>
+      <td><strong class="${tone(c.score)}-text">${signed(c.score)}</strong></td></tr>`).join("")}</table>
+    ${p.adjustments ? `<h4>What the model learned</h4>${p.adjustments.length
+      ? `<ul>${p.adjustments.map((a) => `<li>${esc(a.text)}</li>`).join("")}</ul>` : `<p class="muted">No meaningful changes.</p>`}` : ""}`;
+  showModal();
+}
+document.addEventListener("click", (ev) => {
+  const row = ev.target.closest("[data-pred]");
+  if (row) openPrediction(predRegistry.get(row.dataset.pred));
+});
+document.addEventListener("keydown", (ev) => {
+  if (ev.key === "Enter" && ev.target.dataset?.pred) openPrediction(predRegistry.get(ev.target.dataset.pred));
+});
+$("learnReset").onclick = async () => {
+  if (!confirm("Reset all learned weights back to 1.00 and the default news/technicals blend? Your prediction history is kept.")) return;
+  try { await api("/api/learning/reset", { method: "POST" }); loadHistory(); loadDashboard(); }
+  catch (e) { showError(e.message); }
+};
+
 /* ---------------- scan ---------------- */
 function showError(msg) { $("errorBanner").textContent = msg; $("errorBanner").hidden = false; }
 
@@ -404,6 +506,7 @@ async function pollScan() {
   if (s.running) { setTimeout(pollScan, 2500); return; }
   if (s.error) showError(`Scan failed: ${s.error}`);
   loadDashboard();
+  if (document.querySelector(".tab.active").dataset.tab === "history") loadHistory();
 }
 
 $("scanBtn").onclick = async () => {
@@ -417,4 +520,7 @@ $("scanBtn").onclick = async () => {
 /* ---------------- boot ---------------- */
 loadDashboard().then(() => { if (state.dash?.scan?.running) pollScan(); });
 setInterval(loadDashboard, 5 * 60 * 1000); // refresh SPY quotes every 5 minutes
-window.addEventListener("resize", () => { if (state.dash) { renderHistory(state.dash.history); renderSpy(state.dash.technicals); } });
+window.addEventListener("resize", () => {
+  if (state.dash) renderSpy(state.dash.technicals);
+  if (state.hist) renderHistoryTab(state.hist);
+});

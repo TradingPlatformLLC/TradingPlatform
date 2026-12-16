@@ -82,3 +82,57 @@ def sample_ai_events() -> list[dict]:
         {"date": d(9), "time_et": "8:30 AM ET", "title": "Nonfarm payrolls (jobs report)", "category": "economy",
          "importance": "high", "notes": "", "source": "demo"},
     ]
+
+
+def demo_learning_history(days: int = 120):
+    """Simulate a scan history so the Score History tab can be explored in demo mode.
+
+    The simulated market has hidden sensitivities (it reacts 1.7x harder to bearish geopolitical
+    news and 1.4x harder to bullish earnings than the scores suggest, and shrugs off bullish
+    sentiment), so the learning can be seen discovering them. Nothing here is saved.
+    """
+    import numpy as np
+
+    from . import learning
+    from .market_calendar import is_trading_day
+
+    hidden = {("geopolitics", "neg"): 1.7, ("earnings", "pos"): 1.4, ("sentiment", "pos"): 0.5}
+    rng = np.random.default_rng(3)
+    model = learning.default_model()
+    model["log"] = []
+    preds, price = [], 480.0
+    d = datetime.now(ET).date()
+    dates = []
+    while len(dates) < days:
+        d -= timedelta(days=1)
+        if is_trading_day(d):
+            dates.append(d)
+    for day in reversed(dates):
+        cats = []
+        for c in CATEGORIES:
+            quiet = rng.random() < 0.55
+            score = int(rng.normal(0, 8)) if quiet else int(np.clip(rng.normal(0, 40), -95, 95))
+            cats.append({"key": c.key, "score": score, "confidence": round(float(rng.uniform(0.4, 0.9)), 2),
+                         "headline": _SAMPLE[c.key][2]})
+        tech = float(np.clip(rng.normal(0, 30), -80, 80))
+        true_mult = {c["key"]: c["score"] * hidden.get((c["key"], "pos" if c["score"] > 0 else "neg"), 1.0)
+                     for c in cats}
+        true_news = learning.scoring.news_composite(
+            [{**c, "score": int(np.clip(true_mult[c["key"]], -100, 100))} for c in cats])
+        true_score = 0.6 * true_news + 0.4 * tech + rng.normal(0, 18)
+        em = float(rng.uniform(0.7, 1.2))
+        ret = true_score / learning.POINTS_PER_EXPECTED_MOVE * em
+        prev, price = price, price * (1 + ret / 100)
+        news, overall = learning.predict(cats, tech, model)
+        rec = {"target_date": day.isoformat(), "scanned_at": f"{day.isoformat()}T08:45:00-05:00",
+               "categories": cats, "news_score": news, "tech_score": round(tech, 1), "overall": overall,
+               "label": learning.label_for(overall), "spy_at_scan": round(prev, 2), "expected_move_pct": round(em, 3),
+               "learned": True}
+        act = learning.actual_score(ret, em)
+        rec["outcome"] = {"close": round(price, 2), "prev_close": round(prev, 2), "return_pct": round(ret, 2),
+                          "actual_score": act, "actual_label": learning.label_for(act),
+                          "error": round(act - overall, 1),
+                          "direction_hit": (abs(act) < 20) if abs(overall) < 20 else ((overall > 0) == (ret > 0))}
+        rec["adjustments"] = learning.learn(rec, model)
+        preds.append(rec)
+    return preds, model

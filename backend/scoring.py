@@ -10,27 +10,38 @@ def _clamp(x: float, lo: float = -100.0, hi: float = 100.0) -> float:
     return max(lo, min(hi, x))
 
 
-def news_composite(category_scores: list[dict]) -> float:
-    """Blend category scores into one news score.
+def news_breakdown(category_scores: list[dict], multipliers: dict | None = None) -> dict:
+    """Blend category scores into one news score, and report how much each category counted.
 
     A plain average would let six quiet categories drown out a war breaking out, so the
     composite mixes a confidence-weighted average (70%) with the single most extreme
     high-impact category (30%). Each category dict needs: key, score, confidence (0..1).
+
+    `multipliers` holds the learned calibration, {key: {"pos": x, "neg": y}}: a category's
+    score is scaled by its bullish (pos) or bearish (neg) multiplier before blending, so a
+    category whose news has historically moved SPY harder than scored counts for more.
+    Returns {"score", "adjusted": {key: score}, "shares": {key: share of the composite}}.
     """
     if not category_scores:
-        return 0.0
-    weighted, total_w = 0.0, 0.0
-    extreme, extreme_strength = 0.0, 0.0
+        return {"score": 0.0, "adjusted": {}, "shares": {}}
+    multipliers = multipliers or {}
+    adjusted, weights = {}, {}
     for c in category_scores:
+        m = multipliers.get(c["key"], {})
+        mult = m.get("pos", 1.0) if c["score"] > 0 else m.get("neg", 1.0)
+        adjusted[c["key"]] = _clamp(c["score"] * mult)
         base = CATEGORY_BY_KEY[c["key"]].weight if c["key"] in CATEGORY_BY_KEY else 1.0
-        w = base * max(0.05, float(c.get("confidence", 0.5)))
-        weighted += c["score"] * w
-        total_w += w
-        strength = abs(c["score"]) * w
-        if strength > extreme_strength:
-            extreme, extreme_strength = c["score"], strength
-    avg = weighted / total_w if total_w else 0.0
-    return round(_clamp(0.7 * avg + 0.3 * extreme), 1)
+        weights[c["key"]] = base * max(0.05, float(c.get("confidence", 0.5)))
+    total_w = sum(weights.values())
+    avg = sum(adjusted[k] * w for k, w in weights.items()) / total_w
+    extreme_key = max(weights, key=lambda k: abs(adjusted[k]) * weights[k])
+    shares = {k: 0.7 * w / total_w + (0.3 if k == extreme_key else 0.0) for k, w in weights.items()}
+    score = round(_clamp(0.7 * avg + 0.3 * adjusted[extreme_key]), 1)
+    return {"score": score, "adjusted": {k: round(v, 1) for k, v in adjusted.items()}, "shares": shares}
+
+
+def news_composite(category_scores: list[dict], multipliers: dict | None = None) -> float:
+    return news_breakdown(category_scores, multipliers)["score"]
 
 
 def alignment(news: float, tech: float) -> dict:
@@ -46,11 +57,15 @@ def alignment(news: float, tech: float) -> dict:
                     f"{'positive' if tech > 0 else 'negative'}. Lower conviction – size down or wait for confirmation."}
 
 
+def is_divergent(news: float, tech: float) -> bool:
+    return (news >= 0) != (tech >= 0) and abs(news) >= 15 and abs(tech) >= 15
+
+
 def overall_score(news: float, tech: float, w_news: float, w_tech: float) -> float:
     total = w_news + w_tech
     raw = (news * w_news + tech * w_tech) / total if total else 0.0
     # A divergent day gets pulled toward zero: the market is not confirming the story.
-    if (news >= 0) != (tech >= 0) and abs(news) >= 15 and abs(tech) >= 15:
+    if is_divergent(news, tech):
         raw *= 0.75
     return round(_clamp(raw), 1)
 

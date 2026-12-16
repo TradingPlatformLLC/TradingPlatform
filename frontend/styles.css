@@ -204,9 +204,31 @@ table.kv td:last-child { text-align: right; }
 .modal .day-list li:hover { border-color: #444; background: var(--surface-2); }
 .related li { margin: 6px 0; }
 
+/* score history tab */
+.hist-head { display: flex; align-items: flex-end; gap: 16px; margin-bottom: 14px; }
+.hist-head h2 { font-size: 18px; margin-bottom: 4px; }
+.stat-row { display: grid; grid-template-columns: repeat(5, 1fr); gap: 16px; margin-bottom: 16px; }
+.stat-row .card .tile-score { font-size: 32px; }
+.weights { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; font-size: 13px; }
+.weights th { text-align: left; color: var(--text-secondary); font-size: 11px; text-transform: uppercase; font-weight: 600; padding: 6px 4px; }
+.weights td { padding: 7px 4px; border-top: 1px solid var(--border); vertical-align: middle; }
+.mult { display: flex; align-items: center; gap: 8px; }
+.mult-bar { position: relative; width: 90px; height: 8px; background: #2a2a2a; border-radius: 4px; flex: none; }
+.mult-bar .mid { position: absolute; left: 50%; top: -2px; bottom: -2px; width: 2px; background: var(--text-secondary); }
+.mult-bar .fill { position: absolute; top: 0; bottom: 0; background: var(--accent); }
+.mult-bar .fill.up { left: 50%; border-radius: 0 4px 4px 0; }
+.mult-bar .fill.down { right: 50%; border-radius: 4px 0 0 4px; }
+.learn-log { max-height: 460px; overflow-y: auto; font-size: 13px; }
+.learn-log .entry { padding: 8px 0; border-bottom: 1px solid var(--border); }
+.learn-log .entry ul { margin-top: 4px; color: var(--text-secondary); }
+.hit { font-weight: 700; }
+.hit.yes { color: var(--bull); }
+.hit.no { color: var(--bear); }
+
 @media (max-width: 1150px) {
   .hero, .grid-2, .grid-3 { grid-template-columns: 1fr; }
   .hero-side { grid-template-columns: 1fr 1fr; }
   .bias { grid-column: span 2; }
   .three-col { grid-template-columns: 1fr; }
+  .stat-row { grid-template-columns: 1fr 1fr; }
 }
