@@ -70,13 +70,14 @@ def test_official_daily_close_wins_once_the_session_is_over():
     assert q["session"] == "after-hours" and q["ref_close"] == 598.12
 
 
-def test_intraday_chart_day_and_week(monkeypatch):
+def test_intraday_candles_and_levels(monkeypatch):
     import time
     from backend import market_data as md
 
     rows = []
     for day, base in (("2026-12-14", 600.0), ("2026-12-15", 602.0), ("2026-12-16", 604.0)):
-        for t, add in (("08:00", 0.0), ("09:30", 1.0), ("09:31", 2.0), ("15:59", 3.0), ("17:00", 4.0)):
+        for t, add in (("08:00", -2.0), ("08:01", 3.0), ("09:30", 1.0), ("09:31", 2.0), ("09:34", 0.5),
+                       ("09:35", 1.5), ("15:59", 3.0), ("17:00", 4.0)):
             rows.append((f"{day} {t}", base + add))
     bars = md.normalize_intraday(minutes(*rows))
     d = daily()
@@ -84,13 +85,19 @@ def test_intraday_chart_day_and_week(monkeypatch):
     monkeypatch.setitem(md._CACHE, "SPY", (time.time(), d, None, bars))
 
     day = md.intraday_chart("SPY", "1d")
-    assert [r["label"] for r in day["rows"]] == ["8:00 AM", "9:30 AM", "9:31 AM", "3:59 PM", "5:00 PM"]
-    assert [r["ext"] for r in day["rows"]] == [True, False, False, False, True]
-    assert day["rows"][0]["vwap"] is None and day["rows"][1]["vwap"] is not None
-    assert day["prev_close"] == 600.0 and day["title"] == "Wednesday, Dec 16"
+    candles = day["rows"]
+    assert day["interval"] == "5-min" and {c["day"] for c in candles} == {"Wed 12/16"}
+    first_open = next(c for c in candles if c["t"].endswith("09:30:00-05:00"))
+    # the 9:30 candle holds the 9:30, 9:31 and 9:34 minutes
+    assert (first_open["o"], first_open["c"], first_open["h"], first_open["l"]) == (605.0, 604.5, 606.5, 604.0)
+    assert first_open["vwap"] is not None and not first_open["ext"]
+    assert next(c for c in candles if c["t"].endswith("08:00:00-05:00"))["ext"] is True
+    lv = day["levels"]
+    assert (lv["session_high"], lv["session_low"]) == (607.5, 604.0)      # regular hours only
+    assert (lv["premarket_high"], lv["premarket_low"]) == (607.5, 601.5)
+    assert lv["prior_day_high"] == 601.0 and day["prev_close"] == 600.0
 
     week = md.intraday_chart("SPY", "5d")
-    assert {r["day"] for r in week["rows"]} == {"Mon 12/14", "Tue 12/15", "Wed 12/16"}
-    assert not any(r["ext"] for r in week["rows"])          # regular hours only
-    assert week["rows"][0]["label"] == "Mon 12/14 9:30 AM"
+    assert week["interval"] == "15-min" and not any(c["ext"] for c in week["rows"])
+    assert {c["day"] for c in week["rows"]} == {"Mon 12/14", "Tue 12/15", "Wed 12/16"}
     assert week["prev_close"] == 595.0                      # close before the first session shown

@@ -54,3 +54,14 @@ def test_auto_scan_follows_settings():
     assert not main.auto_scan_due(wed_847, cfg, wed_847.date())                      # already ran today
     assert not main.auto_scan_due(wed_847, {**cfg, "auto_scan_enabled": False}, None)
     assert not main.auto_scan_due(datetime(2026, 12, 19, 9, 0, tzinfo=ET), cfg, None)  # Saturday
+
+
+def test_chart_settings_merge_and_validate():
+    c = user_settings.get()["chart"]
+    assert c["type"] == "candles" and c["support_resistance"] and not c["bbands"]
+    out = user_settings.update({"chart": {"bbands": True, "type": "line"}})
+    assert out["chart"]["bbands"] is True and out["chart"]["type"] == "line" and out["chart"]["sma20"] is True
+    with pytest.raises(ValueError):
+        user_settings.update({"chart": {"rsi_on_moon": True}})
+    with pytest.raises(ValueError):
+        user_settings.update({"chart": {"type": "renko"}})

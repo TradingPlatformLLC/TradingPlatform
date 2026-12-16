@@ -196,8 +196,11 @@ def _vwap(day_bars: pd.DataFrame) -> pd.Series:
 
 
 def intraday_chart(symbol: str, span: str) -> dict:
-    """Chart rows for the SPY page: span '1d' (latest session, 1-minute, extended hours included)
-    or '5d' (last 5 sessions, 5-minute, regular hours)."""
+    """Candles for the SPY page: span '1d' = latest session in 5-minute candles, pre-market and
+    after-hours included; '5d' = last 5 sessions in 15-minute candles, regular hours only.
+    Indicators are computed over all 5 days so the first candles already have values."""
+    from .chart_data import add_vwap, resample, to_rows, with_indicators
+
     if settings.demo_mode:
         bars, daily = demo_intraday(symbol), demo_series(symbol)
     else:
@@ -206,33 +209,42 @@ def intraday_chart(symbol: str, span: str) -> dict:
         bars = hit[3] if hit else None
     if bars is None or bars.empty:
         return {"span": span, "rows": [], "prev_close": None}
+
+    regular = (bars.index.time >= OPEN) & (bars.index.time < CLOSE)
     days = sorted(set(bars.index.date))
-    rows = []
+    last_day = days[-1]
     if span == "1d":
-        day = days[-1]
-        b = bars[bars.index.date == day]
-        vwap = _vwap(b)
-        for ts, r in b.iterrows():
-            rows.append({"t": ts.isoformat(), "label": _clock(ts), "close": round(float(r["Close"]), 2),
-                         "vwap": None if pd.isna(vwap[ts]) else round(float(vwap[ts]), 2),
-                         "ext": not (OPEN <= ts.time() < CLOSE)})
-        prior = daily["Close"][daily.index < pd.Timestamp(day)]
-        prev_close = round(float(prior.iloc[-1]), 2) if len(prior) else None
-        title = f"{pd.Timestamp(day):%A}, {_mon_day(pd.Timestamp(day))}"
+        candles = resample(bars, 5)
+        keep_days = [last_day]
     else:
-        keep = days[-5:]
-        for day in keep:
-            b = bars[(bars.index.date == day) & (bars.index.time >= OPEN) & (bars.index.time < CLOSE)]
-            if b.empty:
-                continue
-            b5 = b.resample("5min").agg({"Open": "first", "High": "max", "Low": "min",
-                                         "Close": "last", "Volume": "sum"}).dropna()
-            vwap = _vwap(b5)
-            for ts, r in b5.iterrows():
-                rows.append({"t": ts.isoformat(), "label": f"{_md(ts)} {_clock(ts)}",
-                             "day": _md(ts), "close": round(float(r["Close"]), 2),
-                             "vwap": None if pd.isna(vwap[ts]) else round(float(vwap[ts]), 2), "ext": False})
-        prior = daily["Close"][daily.index < pd.Timestamp(keep[0])]
-        prev_close = round(float(prior.iloc[-1]), 2) if len(prior) else None
-        title = f"{_mon_day(pd.Timestamp(keep[0]))} – {_mon_day(pd.Timestamp(keep[-1]))}"
-    return {"span": span, "title": title, "rows": rows, "prev_close": prev_close}
+        candles = resample(bars[regular], 15)
+        keep_days = days[-5:]
+    reg_mask = pd.Series((candles.index.time >= OPEN) & (candles.index.time < CLOSE), index=candles.index)
+    candles = with_indicators(add_vwap(candles, reg_mask))
+    candles = candles[pd.Series(candles.index.date, index=candles.index).isin(keep_days)]
+
+    rows = to_rows(candles, "t", extra=lambda ts, r: {"day": _md(ts), "ext": not (OPEN <= ts.time() < CLOSE)})
+
+    # Key levels for the latest session (from 1-minute bars, so they're exact).
+    today = bars[bars.index.date == last_day]
+    today_reg = today[(today.index.time >= OPEN) & (today.index.time < CLOSE)]
+    pre = today[today.index.time < OPEN]
+    prior = daily[daily.index < pd.Timestamp(keep_days[0])]
+    prior_day = daily[daily.index < pd.Timestamp(last_day)]
+    r2 = lambda x: round(float(x), 2)  # noqa: E731
+    levels = {
+        "session_high": r2(today_reg["High"].max()) if len(today_reg) else None,
+        "session_low": r2(today_reg["Low"].min()) if len(today_reg) else None,
+        "premarket_high": r2(pre["High"].max()) if len(pre) else None,
+        "premarket_low": r2(pre["Low"].min()) if len(pre) else None,
+        "prior_day_high": r2(prior_day["High"].iloc[-1]) if len(prior_day) else None,
+        "prior_day_low": r2(prior_day["Low"].iloc[-1]) if len(prior_day) else None,
+        "prior_day_close": r2(prior_day["Close"].iloc[-1]) if len(prior_day) else None,
+    }
+    if span == "1d":
+        title = f"{pd.Timestamp(last_day):%A}, {_mon_day(pd.Timestamp(last_day))}"
+    else:
+        title = f"{_mon_day(pd.Timestamp(keep_days[0]))} – {_mon_day(pd.Timestamp(keep_days[-1]))}"
+    return {"span": span, "title": title, "rows": rows, "levels": levels,
+            "interval": "5-min" if span == "1d" else "15-min",
+            "prev_close": r2(prior["Close"].iloc[-1]) if len(prior) else None}
