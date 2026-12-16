@@ -1070,7 +1070,8 @@ function renderHistoryTab(h) {
     const g = p.chart_grades?.[s];
     const mark = g ? `<sup class="hit ${g.hit ? "yes" : "no"}">${g.hit ? "✓" : "✗"}</sup>` : "";
     const tip = g ? `${FRAME_INFO[s].name}: ${signed(sc)} vs actual ${signed(g.actual_score)} over ${g.days === 1 ? "the day" : `${g.days} days`} (SPY ${g.return_pct >= 0 ? "+" : ""}${fmt(g.return_pct, 2)}%) – ${g.hit ? "right" : "wrong"}`
-      : `${FRAME_INFO[s].name} chart${sc != null ? " – not graded yet" : ""}`;
+      : `${FRAME_INFO[s].name} chart${sc != null ? " – not graded yet"
+        : ` – not saved for this day${p.tech_frames_missing?.[s] ? `: ${p.tech_frames_missing[s]}` : ""}`}`;
     return `<span title="${esc(tip)}">${sc == null ? "<span class='muted'>–</span>" : `<span class="${tone(sc)}-text">${signed(sc)}</span>${mark}`}</span>`;
   }).join("")}</td>`;
   $("predTable").innerHTML = `<tr><th>Day</th><th>Prediction</th><th title="Technical score on the 1 Day, 1 Week and 120 Sessions charts at scan time">Chart scores 1D · 1W · 120</th><th>SPY move</th><th>Actual</th><th>Error</th><th>Call</th></tr>` +
@@ -1137,7 +1138,8 @@ function techFramesHtml(p, span) {
   }).join("");
   const body = span === "120" ? techBreakdownHtml(p)
     : p.tech_frames?.[span] ? frameBreakdownHtml(p.tech_frames[span])
-    : `<p class="muted small">The ${FRAME_INFO[span].name} breakdown wasn't saved for this day (predictions save it from the update that added it).</p>`;
+    : `<p class="muted small">The ${FRAME_INFO[span].name} breakdown wasn't saved for this day${p.tech_frames_missing?.[span]
+      ? ` (${esc(p.tech_frames_missing[span])} at scan time)` : " (predictions save it from the update that added it)"}.</p>`;
   return `<div class="frame-tabs">${tabs}</div><div class="muted small">${FRAME_INFO[span].name} chart · ${FRAME_INFO[span].bars}${span === "120" ? " – the score used in the prediction and the learning" : ""}</div>${chartGradeHtml(p, span)}${body}`;
 }
 

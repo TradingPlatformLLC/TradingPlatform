@@ -252,6 +252,7 @@ def make_prediction(brief: dict, tech: dict, model: dict, now: datetime) -> dict
         "tech_trend": tech.get("trend"),
         # The 1-day and 1-week charts' own breakdowns at scan time.
         "tech_frames": {span: _frame_record(f) for span, f in (tech.get("frames") or {}).items() if f},
+        "tech_frames_missing": dict(tech.get("frames_missing") or {}),  # why a chart score wasn't saved
         # The technical score the prediction used: the learned mix of the three charts.
         "tech_mix_score": mixed_tech(scores, model),
         "chart_mix": {s: round(w, 4) for s, w in mix_weights(model, scores).items()},

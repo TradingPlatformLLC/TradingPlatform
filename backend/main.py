@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import time
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
@@ -16,7 +17,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.responses import HTMLResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import calendar_service, chat, learning, news_watch, scoring, storage, user_settings
+from . import calendar_service, chat, learning, market_data, news_watch, scoring, storage, user_settings
 from .config import FRONTEND_DIR, settings
 from .demo_data import sample_brief, sample_news_watch
 from .market_calendar import is_trading_day
@@ -49,13 +50,34 @@ def spy_technicals(force: bool = False) -> dict:
     report["computed_at"] = datetime.now(ET).isoformat()
     # The same five parts scored on the 1-day (5-minute) and 1-week (15-minute) charts' bars. These are
     # shown and saved with each prediction; the overall score and the learning use the daily score.
-    report["frames"] = {}
-    for span in ("1d", "5d"):
-        try:
-            report["frames"][span] = frame_technicals(settings.ticker, span, vix if src != "demo" or settings.demo_mode else None)
-        except Exception:
-            log.exception("technical score for the %s chart failed", span)
-            report["frames"][span] = None
+    report["frames"], report["frames_missing"] = {}, {}
+    use_vix = vix if src != "demo" or settings.demo_mode else None
+    for attempt in (1, 2):
+        for span in ("1d", "5d"):
+            if report["frames"].get(span):
+                continue
+            try:
+                report["frames"][span] = frame_technicals(settings.ticker, span, use_vix)
+                if report["frames"][span] is None:
+                    report["frames_missing"][span] = (
+                        "Yahoo sent no 1-minute data" if not market_data.has_intraday(settings.ticker)
+                        else "not enough intraday bars yet")
+                else:
+                    report["frames_missing"].pop(span, None)
+            except Exception as exc:
+                log.exception("technical score for the %s chart failed", span)
+                report["frames"][span] = None
+                report["frames_missing"][span] = f"error: {type(exc).__name__}"
+        # A missing 1-minute download is usually a passing Yahoo hiccup: when a fresh download was asked
+        # for (scans, quick updates), try once more before giving up on the 1 Day and 1 Week scores.
+        if attempt == 1 and force and not settings.demo_mode and src != "demo" and report["frames_missing"] \
+                and not market_data.has_intraday(settings.ticker):
+            time.sleep(2)
+            get_daily(settings.ticker, True)
+            continue
+        break
+    if report["frames_missing"]:
+        log.warning("chart scores missing: %s", report["frames_missing"])
     report["quote"] = latest_quote(settings.ticker) if src != "demo" else None
     return report
 

@@ -80,7 +80,11 @@ def parse_yahoo_item(raw: dict) -> dict | None:
 def yahoo_news(symbol: str) -> list[dict]:
     import yfinance as yf
 
-    return [i for i in (parse_yahoo_item(r) for r in (yf.Ticker(symbol).news or [])) if i]
+    from .yahoo import LOCK
+
+    with LOCK:  # one yfinance call at a time (see yahoo.py)
+        raw = yf.Ticker(symbol).news or []
+    return [i for i in (parse_yahoo_item(r) for r in raw) if i]
 
 
 def dedupe_recent(items: list[dict], max_age_hours: int = 72, limit: int = 25) -> list[dict]:
