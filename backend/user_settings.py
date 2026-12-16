@@ -26,6 +26,9 @@ TIMEZONES = {
     "Pacific/Honolulu": "Hawaii Time (Honolulu)",
 }
 QUICK_CHOICES = (0, 5, 10, 15, 30, 60)
+# When the day's prediction gets its final grade: minutes after the close (4:00 PM, 1:00 PM on half
+# days). Not before 15: Yahoo's daily bar holds the official close only from about 15 minutes after.
+GRADE_CHOICES = (15, 30, 45, 60, 90, 120, 180, 240)
 TRADE_STYLES = {  # how a new prediction is graded (see learning.HORIZONS)
     "0dte": "0DTE – graded on that day's open-to-close move",
     "1-2dte": "1–2 DTE – graded on the close-to-close move",
@@ -60,6 +63,7 @@ def defaults() -> dict:
         "quick_update_minutes": int(settings.quick_update_minutes),
         "ai_thinking": settings.ollama_think in {"on", "true"},
         "trade_style": "1-2dte",
+        "grade_after_close_minutes": 15,
         "chart": dict(CHART_DEFAULTS),
     }
 
@@ -84,7 +88,16 @@ def public(values: dict | None = None) -> dict:
     v = values or get()
     return {**v,
             "auto_scan_time_local": _convert(v["auto_scan_time_et"], ET, ZoneInfo(v["timezone"])),
-            "timezones": TIMEZONES, "quick_choices": list(QUICK_CHOICES), "trade_styles": TRADE_STYLES}
+            "timezones": TIMEZONES, "quick_choices": list(QUICK_CHOICES), "trade_styles": TRADE_STYLES,
+            # each choice as a clock time after a normal 4:00 PM close, in Eastern and in the chosen zone
+            "grade_choices": [{"minutes": m, "et": _after_close(m),
+                               "local": _convert(_after_close(m), ET, ZoneInfo(v["timezone"]))}
+                              for m in GRADE_CHOICES]}
+
+
+def _after_close(minutes: int) -> str:
+    total = 16 * 60 + minutes
+    return f"{total // 60:02d}:{total % 60:02d}"
 
 
 def update(changes: dict) -> dict:
@@ -110,6 +123,11 @@ def update(changes: dict) -> dict:
         if n not in QUICK_CHOICES:
             raise ValueError(f"quick update interval must be one of {QUICK_CHOICES}")
         v["quick_update_minutes"] = n
+    if "grade_after_close_minutes" in changes:
+        n = int(changes["grade_after_close_minutes"])
+        if n not in GRADE_CHOICES:
+            raise ValueError(f"the final grade time must be one of {GRADE_CHOICES} minutes after the close")
+        v["grade_after_close_minutes"] = n
     if "auto_scan_time_local" in changes:
         t = str(changes["auto_scan_time_local"])
         if not _HHMM.match(t):

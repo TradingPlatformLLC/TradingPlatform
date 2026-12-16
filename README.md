@@ -92,7 +92,10 @@ A local model can't browse the web, so the app gathers the headlines itself (up 
    holiday updates the screen but saves nothing; the scan bar says so.
    To remove a day, open it in Score History and click **Delete this prediction**; if it was already
    graded, the learned weights are rebuilt as if that day never happened.
-2. **Grade:** after 4:15 PM ET, the prediction is compared with SPY's actual move for the way you
+2. **Grade:** the day's **final grade** runs on its own at the time chosen in the gear menu
+   (**Final grade**: 15 minutes to 4 hours after the close, default 4:15 PM ET; on 1:00 PM half days
+   it counts from 1:00 PM). If the program isn't running then, it grades as soon as it starts. The
+   prediction is compared with SPY's actual move for the way you
    trade (gear → **What I trade**):
    - **0DTE** – from that day's open to its close (an overnight gap doesn't count);
    - **1–2 DTE** (the default) – from the previous close to that day's close;
@@ -157,8 +160,8 @@ are for comparison; the prediction and the learning use the overall day score.
 While a day is **waiting for the close**, Score History shows where it stands right now (marked
 "so far" / "not final"): SPY's move since the previous close, the actual score and error it would
 get, whether the call is on track, and exactly which weights the model would change, if SPY closed
-at the latest price. It updates with every quick update. Nothing is saved until the real grade
-after 4:15 PM ET, which uses the official close.
+at the latest price. It updates with every quick update. Nothing is saved until the final grade
+(Settings → Final grade, default 4:15 PM ET), which uses the official close.
 
 The **Score History** tab shows prediction against reality, accuracy (overall, last 20 days, and
 first half versus second half), the current learned weights (news categories and SPY chart parts), a log of every adjustment with the

@@ -546,9 +546,29 @@ def chart_stats(preds: list[dict]) -> dict:
     return out
 
 
+def grade_time(d: date) -> datetime:
+    """When the day's prediction gets its final grade: the chosen number of minutes (Settings, "Final
+    grade") after that day's close, 4:00 PM or 1:00 PM on a half day, New York time."""
+    from . import user_settings
+
+    h, m = market_close(d)
+    after = int(user_settings.get().get("grade_after_close_minutes", 15))
+    return datetime.combine(d, datetime.min.time()).replace(hour=h, minute=m, tzinfo=ET) + timedelta(minutes=after)
+
+
+def _next_grade_time(now: datetime | None = None) -> datetime:
+    """The next final grade: today's if it hasn't passed (on a trading day), else the next trading day's."""
+    now = (now or datetime.now(ET)).astimezone(ET)
+    d = now.date()
+    while not is_trading_day(d) or grade_time(d) <= now:
+        d += timedelta(days=1)
+    return grade_time(d)
+
+
 def _day_complete(target: str, now: datetime) -> bool:
     d = date.fromisoformat(target)
-    return d < now.date() or (d == now.date() and (now.hour, now.minute) >= (16, 15))
+    today = now.astimezone(ET).date()
+    return d < today or (d == today and now >= grade_time(d))
 
 
 # ---------------------------------------------------------------- learning
@@ -975,4 +995,5 @@ def history_payload() -> dict:
             "categories": [{"key": c.key, "name": c.name} for c in CATEGORIES],
             "tech_parts": [{"key": k, "name": n} for k, n in TECH_PARTS.items()],
             "trade_style": trade_style(), "style_names": STYLE_NAMES,
+            "grade_at": _next_grade_time().isoformat(),
             "demo": settings.demo_mode}

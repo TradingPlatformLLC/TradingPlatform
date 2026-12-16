@@ -144,3 +144,11 @@ def test_each_chart_gets_its_own_technical_breakdown(monkeypatch):
     # intraday bar-by-bar wording, not "yesterday"
     mom = next(c for c in day["components"] if c["key"] == "momentum")
     assert "previous 5-min bar" in " ".join(mom["reasons"])
+
+
+def test_half_day_close_ignores_after_hours_trades():
+    # Christmas Eve closes at 1:00 PM: a 2:30 PM trade is after-hours, not the close
+    now = datetime(2026, 12, 24, 13, 5, tzinfo=ET)
+    df, _ = apply_intraday(daily("2026-12-23"), minutes(("2026-12-24 09:30", 602.0), ("2026-12-24 12:59", 604.0),
+                                                        ("2026-12-24 14:30", 610.0)), now)
+    assert df.iloc[-1]["Close"] == 604.0
