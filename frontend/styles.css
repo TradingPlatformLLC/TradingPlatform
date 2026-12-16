@@ -178,6 +178,32 @@ table.kv td:last-child { text-align: right; }
 .events-table th { text-align: left; color: var(--text-secondary); font-weight: 600; font-size: 11px; text-transform: uppercase; padding: 6px; }
 .events-table td { padding: 7px 6px; border-top: 1px solid var(--border); vertical-align: top; }
 
+/* clickable events + detail panel */
+.cal-ev, .events li.clickable, .events-table tr.clickable { cursor: pointer; }
+.cal-ev:hover { background: #2c2d30; }
+.events li.clickable:hover, .events-table tr.clickable:hover td { background: var(--surface-2); }
+.cal-cell { cursor: pointer; }
+.cal-cell:hover { border-color: #444; }
+.cal-more { font-size: 11px; color: var(--text-secondary); padding-left: 5px; }
+.modal-backdrop { position: fixed; inset: 0; background: rgba(0, 0, 0, .6); z-index: 30; display: flex;
+  align-items: flex-start; justify-content: center; padding: 8vh 16px; overflow-y: auto; }
+.modal-backdrop[hidden] { display: none; }
+.modal { position: relative; background: var(--surface-1); border: 1px solid var(--border); border-radius: 12px;
+  width: min(640px, 100%); padding: 22px 24px; box-shadow: 0 20px 60px rgba(0, 0, 0, .5); }
+.modal h3 { font-size: 20px; margin: 6px 0 4px; padding-right: 28px; }
+.modal h4 { margin-top: 18px; }
+.modal-close { position: absolute; top: 10px; right: 12px; background: none; border: none; color: var(--text-secondary);
+  font-size: 26px; cursor: pointer; line-height: 1; }
+.modal-close:hover { color: var(--text-primary); }
+.modal .meta { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; color: var(--text-secondary); font-size: 13px; }
+.modal .numbers { margin-top: 10px; padding: 8px 12px; background: var(--surface-2); border-radius: 8px; font-variant-numeric: tabular-nums; }
+.modal .links a { display: block; padding: 6px 0; }
+.modal .links a::after { content: " ↗"; font-size: 11px; }
+.modal .day-list { list-style: none; padding: 0; }
+.modal .day-list li { padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; margin-bottom: 6px; cursor: pointer; }
+.modal .day-list li:hover { border-color: #444; background: var(--surface-2); }
+.related li { margin: 6px 0; }
+
 @media (max-width: 1150px) {
   .hero, .grid-2, .grid-3 { grid-template-columns: 1fr; }
   .hero-side { grid-template-columns: 1fr 1fr; }

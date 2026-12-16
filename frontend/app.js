@@ -104,7 +104,7 @@ function renderDashboard(d) {
 
 function renderEvents(el, events, withDate, empty) {
   el.innerHTML = (events || []).map((e) => `
-    <li><span class="when">${withDate ? esc(shortDate(e.date)) + "<br>" : ""}${esc(e.time_et || "")}</span>
+    <li class="clickable" ${evAttr(e)}><span class="when">${withDate ? esc(shortDate(e.date)) + "<br>" : ""}${esc(e.time_et || "")}</span>
       <span class="imp ${esc(e.importance)}">${esc(e.importance)}</span>
       <span>${esc(e.title)}${e.notes ? `<div class="muted small">${esc(e.notes)}</div>` : ""}</span></li>`).join("")
     || `<li class="muted">${esc(empty)}</li>`;
@@ -276,16 +276,18 @@ function renderCalendar() {
     const d = new Date(start); d.setDate(start.getDate() + i);
     const iso = isoLocal(d), evs = byDate[iso] || [];
     const closed = d.getDay() === 0 || d.getDay() === 6 || evs.some((e) => e.category === "holiday" && /closed/i.test(e.title));
-    html += `<div class="cal-cell ${d.getMonth() !== first.getMonth() ? "other" : ""} ${iso === todayIso ? "today" : ""} ${closed ? "closed" : ""}">
+    const shown = evs.length > 4 ? evs.slice(0, 3) : evs;
+    html += `<div class="cal-cell ${d.getMonth() !== first.getMonth() ? "other" : ""} ${iso === todayIso ? "today" : ""} ${closed ? "closed" : ""}" data-date="${iso}" title="Click for this day's events">
       <div class="cal-day">${d.getDate()}</div>
-      ${evs.map((e) => `<div class="cal-ev ${e.category === "holiday" ? "holiday" : esc(e.importance)}" title="${esc(`${e.time_et ? e.time_et + " – " : ""}${e.title}${e.notes ? "\n" + e.notes : ""}`)}">${esc(e.title)}</div>`).join("")}
+      ${shown.map((e) => `<div class="cal-ev ${e.category === "holiday" ? "holiday" : esc(e.importance)}" ${evAttr(e)} title="${esc(`${e.time_et ? e.time_et + " – " : ""}${e.title} (click for details)`)}">${esc(e.title)}</div>`).join("")}
+      ${evs.length > shown.length ? `<div class="cal-more">+${evs.length - shown.length} more</div>` : ""}
     </div>`;
   }
   $("calGrid").innerHTML = html;
 
   const monthEvents = c.events.filter((e) => e.date.startsWith(iso(first).slice(0, 7)));
   $("calList").innerHTML = `<tr><th>Date</th><th>Time (ET)</th><th>Event</th><th>Impact</th><th>Notes</th></tr>` +
-    (monthEvents.map((e) => `<tr><td>${esc(shortDate(e.date))}</td><td>${esc(e.time_et || "")}</td><td>${esc(e.title)}</td>
+    (monthEvents.map((e) => `<tr class="clickable" ${evAttr(e)}><td>${esc(shortDate(e.date))}</td><td>${esc(e.time_et || "")}</td><td>${esc(e.title)}</td>
       <td><span class="imp ${esc(e.importance)}">${esc(e.importance)}</span></td><td class="muted">${esc(e.notes || "")}</td></tr>`).join("")
      || `<tr><td colspan="5" class="muted">No events this month.</td></tr>`);
 }
@@ -304,6 +306,84 @@ $("calRefresh").onclick = async () => {
     }, 4000);
   } catch (e) { showError(e.message); }
 };
+
+/* ---------------- event details panel ---------------- */
+const evRegistry = new Map();
+function evAttr(e) {
+  const key = `${e.date}|${e.title}`;
+  evRegistry.set(key, e);
+  return `data-ev="${esc(key)}" tabindex="0" role="button"`;
+}
+const IMPORTANCE_TEXT = { high: "High impact", medium: "Medium impact", low: "Low impact" };
+
+function relatedNews(e) {
+  const cats = state.dash?.brief?.categories || [];
+  const cat = cats.find((c) => c.key === e.news_category);
+  if (!cat) return "";
+  const terms = (e.match_terms || []).map((t) => t.toLowerCase());
+  let items = (cat.sources || []).filter((s) => terms.some((t) => s.title.toLowerCase().includes(t)));
+  const specific = items.length > 0;
+  if (!specific && e.category !== "earnings") items = (cat.sources || []).slice(0, 4);
+  const scanned = state.dash.brief.demo ? "sample data" : `scan of ${new Date(state.dash.brief.generated_at).toLocaleDateString()}`;
+  return `<h4>From your latest scan (${esc(scanned)})</h4>
+    <div>${esc(cat.name)}: <strong class="${tone(cat.score)}-text">${signed(cat.score)}</strong> – ${esc(cat.headline)}</div>
+    ${items.length ? `<ul class="related">${items.slice(0, 5).map((s) =>
+      `<li><a href="${esc(s.url)}" target="_blank" rel="noopener noreferrer">${esc(s.title)}</a></li>`).join("")}</ul>`
+      : `<div class="muted small">No headlines about this in the latest scan.</div>`}
+    ${!specific && items.length ? `<div class="muted small">General ${esc(cat.name.toLowerCase())} headlines – none mention this event directly.</div>` : ""}`;
+}
+
+function openEvent(e) {
+  const numbers = e.notes ? `<div class="numbers">${esc(e.notes)}</div>` : "";
+  $("modalBody").innerHTML = `
+    <div class="meta"><span class="imp ${esc(e.importance)}">${esc(IMPORTANCE_TEXT[e.importance] || e.importance)}</span>
+      <span>${esc(new Date(e.date + "T12:00:00").toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric", year: "numeric" }))}</span>
+      ${e.time_et ? `<span>· ${esc(e.time_et)}</span>` : ""}</div>
+    <h3 id="modalTitle">${esc(e.title)}</h3>
+    ${numbers}
+    <h4>What it is and why it matters for SPY</h4>
+    <p>${esc(e.about || "")}</p>
+    ${relatedNews(e)}
+    <h4>Links</h4>
+    <div class="links">${(e.links || []).map((l) =>
+      `<a href="${esc(l.url)}" target="_blank" rel="noopener noreferrer">${esc(l.title)}</a>`).join("")}</div>`;
+  showModal();
+}
+
+function openDay(isoDate) {
+  const evs = (state.cal?.events || []).filter((e) => e.date === isoDate);
+  const nice = new Date(isoDate + "T12:00:00").toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric", year: "numeric" });
+  $("modalBody").innerHTML = `<h3 id="modalTitle">${esc(nice)}</h3>` + (evs.length
+    ? `<ul class="day-list">${evs.map((e) => `<li ${evAttr(e)}><span class="imp ${esc(e.importance)}">${esc(e.importance)}</span>
+        ${e.time_et ? `<span class="muted small">${esc(e.time_et)}</span> ` : ""}${esc(e.title)}</li>`).join("")}</ul>
+       <div class="muted small">Click an event for details and links.</div>`
+    : `<p class="muted">No scheduled market events on this day.</p>`);
+  showModal();
+}
+
+let lastFocus = null;
+function showModal() {
+  lastFocus = document.activeElement;
+  $("modal").hidden = false;
+  $("modalClose").focus();
+}
+function closeModal() {
+  $("modal").hidden = true;
+  if (lastFocus) lastFocus.focus();
+}
+$("modalClose").onclick = closeModal;
+$("modal").addEventListener("click", (ev) => { if (ev.target === $("modal")) closeModal(); });
+document.addEventListener("keydown", (ev) => {
+  if (ev.key === "Escape" && !$("modal").hidden) closeModal();
+  if (ev.key === "Enter" && ev.target.dataset?.ev) openEvent(evRegistry.get(ev.target.dataset.ev));
+});
+document.addEventListener("click", (ev) => {
+  if (ev.target.closest("a")) return;
+  const evEl = ev.target.closest("[data-ev]");
+  if (evEl) { const e = evRegistry.get(evEl.dataset.ev); if (e) openEvent(e); return; }
+  const cell = ev.target.closest(".cal-cell[data-date]");
+  if (cell) openDay(cell.dataset.date);
+});
 
 /* ---------------- scan ---------------- */
 function showError(msg) { $("errorBanner").textContent = msg; $("errorBanner").hidden = false; }
