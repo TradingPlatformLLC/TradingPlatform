@@ -106,8 +106,8 @@ window open while you use the app; close it to stop the app.
    cp .env.example .env               # Windows: copy .env.example .env
    uvicorn backend.main:app --reload
    ```
-3. Open http://localhost:8000 and click **Run morning scan**. The first scan of the day also
-   refreshes the calendar.
+3. Open http://localhost:8000. A full scan starts by itself when the program starts (see below);
+   you can run another any time with **Run morning scan**.
 
 - **Choosing a model:** the default is `qwen3.5:9b`, which fits a 12 GB graphics card. Set
   `OLLAMA_MODEL` in `.env` to use any other model you've pulled with `ollama pull`: `qwen3.5:4b`
@@ -124,8 +124,19 @@ window open while you use the app; close it to stop the app.
   with thinking off, so a model that keeps reasoning can't stall the scan. When a scan ends, the bar
   under the header turns green ("Scan finished") or red ("Scan failed").
 - **Try it without Ollama:** set `DEMO_MODE=1` in `.env` to explore the UI with sample data.
-- **Automatic morning scan:** with `AUTO_SCAN_TIME=08:45` the scan runs each trading day at
-  8:45 AM ET while the server is running.
+- **Full scan vs. quick update:**
+  - The **full scan** has the AI read and score every news category and write a new briefing, which
+    takes a few minutes. It runs when the program starts (`SCAN_ON_START=1`; skipped if one ran in
+    the last hour), at `AUTO_SCAN_TIME` on trading days, and whenever you click
+    **Run morning scan**.
+  - The **quick update** uses no AI and takes seconds. Every `QUICK_UPDATE_MINUTES` (default 15) it
+    refreshes SPY data, the calendar and grading, and checks the news feeds for headlines published
+    since the last full scan. Click **Quick update** to run one now. New headlines appear in the
+    "New since the last full scan" card and as "+N new" badges on the categories. They aren't
+    scored until the next full scan.
+  - The SPY numbers on the dashboard also refresh every 5 minutes on their own.
+- **Automatic morning scan:** with `AUTO_SCAN_TIME=08:45` the full scan runs each trading day at
+  8:45 AM ET while the server is running, unless a full scan already ran in the last hour.
 - If Ollama isn't running or the model isn't downloaded, the scan stops right away and the
   dashboard tells you what to do. If the SPY price download fails, the app shows sample data and a
   red warning banner.

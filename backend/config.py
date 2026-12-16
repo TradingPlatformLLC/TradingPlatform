@@ -42,6 +42,11 @@ class Settings:
     weight_news: float = _float("WEIGHT_NEWS", 0.55)
     weight_technicals: float = _float("WEIGHT_TECHNICALS", 0.45)
     auto_scan_time: str = os.environ.get("AUTO_SCAN_TIME", "").strip()
+    # Run a full AI scan when the program starts (skipped if one ran in the last hour).
+    scan_on_start: bool = os.environ.get("SCAN_ON_START", "1").strip().lower() in {"1", "true", "yes", "on"}
+    # Between full scans, a quick update (no AI) refreshes SPY, the calendar, grading and a headline
+    # check every this many minutes. 0 turns the automatic quick update off.
+    quick_update_minutes: float = max(0.0, _float("QUICK_UPDATE_MINUTES", 15))
     ticker: str = "SPY"  # this platform only trades SPY options
 
 

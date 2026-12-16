@@ -23,7 +23,8 @@
     </nav>
     <div class="actions">
       <span class="badge" id="modeBadge" hidden>DEMO</span>
-      <button class="btn primary" id="scanBtn">Run morning scan</button>
+      <button class="btn" id="quickBtn" title="Refresh SPY data, the calendar and check for new headlines – no AI, takes seconds">Quick update</button>
+      <button class="btn primary" id="scanBtn" title="Full AI scan: read and score every news category and write a new briefing – takes a few minutes">Run morning scan</button>
     </div>
   </header>
   <div class="scanbar" id="scanBar" hidden>
@@ -90,6 +91,12 @@
           </div>
         </div>
         <div class="stack">
+          <div class="card">
+            <div class="card-title">New since the last full scan</div>
+            <div id="newsWatch"></div>
+            <ul id="newsWatchList" class="events watch-list"></ul>
+            <div class="muted tiny" id="quickInfo"></div>
+          </div>
           <div class="card">
             <div class="card-title">Today's events</div>
             <ul id="eventsToday" class="events"></ul>

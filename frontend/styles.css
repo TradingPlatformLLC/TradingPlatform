@@ -1,3 +1,4 @@
+[hidden] { display: none !important; } /* never let a display rule override the hidden attribute */
 :root {
   color-scheme: dark;
   --bg: #111214;
@@ -245,3 +246,12 @@ table.kv td:last-child { text-align: right; }
   .three-col { grid-template-columns: 1fr; }
   .stat-row { grid-template-columns: 1fr 1fr; }
 }
+
+/* quick update / new headlines */
+.actions { display: flex; align-items: center; gap: 8px; }
+.watch-count { font-size: 22px; font-weight: 700; margin-right: 6px; }
+.watch-list li { justify-content: space-between; }
+.watch-list li .n { font-weight: 700; color: var(--accent); }
+.new-badge { font-size: 11px; font-weight: 700; color: var(--accent); border: 1px solid var(--accent);
+  border-radius: 99px; padding: 1px 7px; margin-left: 6px; white-space: nowrap; }
+.links .when { color: var(--text-secondary); font-size: 11px; }
