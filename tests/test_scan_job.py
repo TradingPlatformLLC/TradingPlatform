@@ -37,7 +37,7 @@ def stubs(tmp_path, monkeypatch):
 
 
 def test_scan_ends_finished_with_full_bar(monkeypatch, stubs):
-    async def fake_scan(context, progress):
+    async def fake_scan(context, progress, schedule=None):
         summary, events = await context
         for i in range(1, 9):
             progress(i, 10, f"Scored {i}")
@@ -54,7 +54,7 @@ def test_scan_ends_finished_with_full_bar(monkeypatch, stubs):
 
 
 def test_scan_failure_is_reported(monkeypatch):
-    async def broken(context, progress):
+    async def broken(context, progress, schedule=None):
         context.close()
         progress(8, 10, "Writing the daily summary")
         raise RuntimeError("local model did not return valid JSON")
@@ -93,7 +93,7 @@ def test_every_full_scan_refreshes_the_calendar_and_looks_up_results(monkeypatch
         calls.append("fill")
         return {"earnings": 1, "releases": 2}
 
-    async def fake_scan(context, progress=None):
+    async def fake_scan(context, progress=None, schedule=None):
         await context
         return {"generated_at": "2026-12-16T09:00:00-05:00", "categories": []}
     monkeypatch.setattr(event_results, "fill_all", fake_fill)
@@ -105,7 +105,7 @@ def test_every_full_scan_refreshes_the_calendar_and_looks_up_results(monkeypatch
 def test_a_running_scan_can_be_stopped_and_saves_nothing(monkeypatch, stubs):
     started, cancelled = asyncio.Event(), []
 
-    async def slow_scan(context, progress=None):
+    async def slow_scan(context, progress=None, schedule=None):
         started.set()
         try:
             await asyncio.sleep(60)
@@ -185,7 +185,7 @@ def test_the_first_scan_of_the_day_saves_a_close_forecast(monkeypatch, stubs):
     monkeypatch.setattr(main, "make_day_forecast", fc)
     monkeypatch.setattr(main, "save_scan_results", lambda brief, tech, f=None: got.setdefault("fc", f) or {})
 
-    async def fake_scan(context, progress=None):
+    async def fake_scan(context, progress=None, schedule=None):
         await context
         return {"generated_at": "2026-12-16T09:00:00-05:00", "categories": []}
     monkeypatch.setattr(news_agent, "run_scan", fake_scan)

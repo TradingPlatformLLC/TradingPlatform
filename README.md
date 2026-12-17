@@ -91,6 +91,12 @@ AI reads the headlines published since the release and takes the number only if 
 it (if not, the next full scan tries again, for up to a week). Earnings results come from Yahoo
 Finance, and the last two weeks' earnings stay on the calendar. Results show in the calendar, the
 event pop-up, today's events on the dashboard, the daily AI summary and Ask AI.
+Fed officials' scheduled speeches are listed too (as low impact). Under the month, the Calendar page
+says how current it is: "Economic releases known through Sat Dec 19" and when the earnings dates
+were last checked, or an **Out of date** warning when this week's releases haven't been fetched or
+the earnings dates are more than 3 days old. The free feed only lists the current week, so next
+week's releases appear on Sunday. The calendar is refreshed at the start of every full scan, by
+the first quick update of each day, and hourly by the quick update while it's out of date.
 
 ## Where the data comes from
 
@@ -99,7 +105,7 @@ event pop-up, today's events on the dashboard, the daily AI summary and Ask AI.
 | SPY and VIX prices | Yahoo Finance via `yfinance`: daily bars, with today kept current from 1-minute bars (pre-market and after-hours included). Refreshed every 5 minutes and on every quick update |
 | News headlines | Google News RSS searches (queries per category in `backend/categories.py`) and Yahoo Finance news for SPY, the index, VIX, oil, the 10-year yield and the mega-caps |
 | Mega-cap earnings dates | Yahoo Finance via `yfinance` |
-| This week's US economic releases, with forecast and previous values | the free Forex Factory weekly calendar feed (unofficial; it only covers the current week, so past weeks are kept) |
+| This week's US economic releases, with forecast and previous values, and Fed officials' speeches | the free Forex Factory weekly calendar feed (unofficial; it only covers the current week, so past weeks are kept) |
 | Holidays, early closes, OPEX, quad witching, 2026 FOMC dates | computed in `backend/market_calendar.py` |
 
 A local model can't browse the web, so the app gathers the headlines itself (up to 25 from the last
@@ -237,7 +243,7 @@ SPY data, never sample data. Scanning before the open gives the cleanest grading
 | Score | Source |
 |---|---|
 | Category scores | The local model reads each category's headlines (one category per call) and scores it against a fixed rubric. ±50 and beyond is reserved for news that moves the whole index (hot CPI, war, mega-cap blowout earnings); quiet or priced-in news stays near 0. Each score has a 0–1 confidence. |
-| News composite | 70% confidence-weighted average of the categories + 30% the single most extreme category, so one major shock isn't averaged away by quiet categories. Base weights are in `backend/categories.py`. |
+| News composite | 70% confidence-weighted average of the categories + 30% the single most extreme category, so one major shock isn't averaged away by quiet categories. Categories marked **Quiet** (below) are left out. Base weights are in `backend/categories.py`. |
 | SPY technicals | Computed in code from daily data: trend (price vs SMA 20/50/200, golden/death cross) 30%, momentum (RSI, MACD) 20%, short-term (EMA 9/21, 5-day return) 15%, support/resistance (swing levels, breaks, prior-day range, 52-week extremes) 20%, volatility (VIX level and change) 15%. |
 | Overall day score | News 55% / technicals 45% (set in `.env`). When news and chart point opposite ways, the score is pulled 25% toward zero and flagged as a divergence. |
 
@@ -247,6 +253,23 @@ Labels: ≥ 60 Strong Bullish · 20 to 59 Bullish · -19 to 19 Neutral · -59 to
 Global & geopolitical · Federal Reserve & rates · Inflation (CPI/PPI/PCE) · Economic data & labor ·
 Mega-cap earnings & guidance · Big-name corporate & sector news · Fiscal policy & government ·
 Market sentiment & positioning. Add or reweight categories in `backend/categories.py`.
+
+### Scheduled releases: release days and off days
+Many catalysts are known in advance: CPI, PPI, PCE, the jobs report, retail sales, FOMC decisions
+and mega-cap earnings dates. Wars, sanctions and policy surprises are not. So each full scan first
+refreshes the calendar, then treats the four categories with scheduled releases (Fed & rates,
+Inflation, Economic data, Mega-cap earnings) by what's on it (`backend/catalyst_schedule.py`):
+
+| Tag on the card | When | How it's scored |
+|---|---|---|
+| **Release day** | a release in that category today, or late yesterday (an FOMC decision at 2 PM, earnings after the close) | around the release: before it's out, on what's priced in (low confidence); after it, on the surprise against the forecast |
+| **Off day** | nothing scheduled | only headlines from the last 18 hours, and only genuinely new developments (an unscheduled Fed statement, a profit warning); previews and rehashes score 0 |
+| **Quiet** | nothing scheduled, and nothing new (no fresh headlines, which skips the AI call, or an off-day score under 20) | shown as quiet, left out of the news score and not learned from |
+| **Calendar not current** | this week's releases couldn't be fetched or the earnings dates are stale | scored the usual way, so a release day is never mistaken for a quiet one |
+
+Geopolitics, fiscal policy, corporate news and sentiment have no schedule and are scored on every
+scan. In Score History, "Which inputs predict SPY" shows each scheduled category's hit rate on its
+release days and how many quiet days it had.
 
 ## Setup
 
@@ -343,7 +366,8 @@ backend/
   news_sources.py     Google News RSS + Yahoo Finance news collection
   llm.py              Ollama calls with JSON output validated against Pydantic models
   chat.py             "Ask AI" chat: snapshot of every score and rule, streamed Ollama answers
-  calendar_service.py earnings dates + weekly economic releases, merged with computed dates
+  calendar_service.py earnings dates + weekly economic releases, merged with computed dates; how current it is
+  catalyst_schedule.py  which news categories have a scheduled release today (release day / off day / quiet)
   market_calendar.py  NYSE holidays, early closes, OPEX/quad witching, FOMC dates
   technicals.py       SPY indicators, support/resistance, technical score
   scoring.py          news composite, overall score, alignment, options posture

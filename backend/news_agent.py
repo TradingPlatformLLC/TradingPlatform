@@ -14,12 +14,12 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, Field
 
-from . import llm, news_sources, scoring
+from . import catalyst_schedule, llm, news_sources, scoring
 from .categories import CATEGORIES, Category
 
 log = logging.getLogger(__name__)
@@ -72,7 +72,49 @@ SYSTEM_SUMMARY = (
 )
 
 
-async def _score_category(cat: Category, now: datetime, sem: asyncio.Semaphore, timing: dict) -> dict:
+RELEASE_RULES = """This category has a SCHEDULED release (listed below). Score it around that release:
+  - Before it's out: score what's priced in going into it (positioning, expectations, risk of a surprise),
+    keep |score| modest and confidence low; the release itself will decide the day.
+  - After it's out: score the SURPRISE versus the forecast (consensus). An in-line number scores near 0
+    whatever its absolute level; a big miss or beat in a market-moving direction scores high.
+  - Take the actual number from the RESULT given or from the headlines; never invent one."""
+
+OFF_DAY_RULES = """This category has NO scheduled release today (its next ones are listed below). Its
+headlines are mostly commentary, previews of upcoming releases and rehashes of older data: those score 0.
+Score ONLY a genuinely new, unexpected development from the headlines below (an unscheduled Fed
+statement, an emergency announcement, a surprise revision, a profit warning from a mega-cap).
+If there is none, score 0 with low confidence."""
+
+
+def _quiet(cat: Category, headline: str, rationale: str, **extra) -> dict:
+    """A category with nothing scheduled and nothing new: left out of the news score."""
+    return {"key": cat.key, "name": cat.name, "headline": headline, "rationale": rationale, "key_events": [],
+            "sources": [], **extra, "score": 0, "confidence": 0.0, "quiet": True, "mode": "quiet"}
+
+
+def _fresh(items: list[dict], now: datetime) -> list[dict]:
+    cutoff = now - timedelta(hours=catalyst_schedule.FRESH_HOURS)
+    return [i for i in items if i.get("published") and i["published"] >= cutoff]
+
+
+async def _plan_for(cat: Category, schedule) -> dict | None:
+    """This category's plan from the calendar check, or None if it's always scored the usual way."""
+    if schedule is None or cat.key not in catalyst_schedule.SCHEDULED:
+        return None
+    try:
+        return (await schedule)["categories"][cat.key]
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        log.warning("the calendar check for %s failed: %s", cat.key, exc)
+        return {"mode": "normal", "note": "The calendar check failed, so this category was scored as usual.",
+                "events": [], "minor": [], "upcoming": []}
+
+
+async def _score_category(cat: Category, now: datetime, sem: asyncio.Semaphore, timing: dict,
+                          schedule=None) -> dict:
+    """Score one category. `schedule` (an awaitable giving catalyst_schedule.build's result) makes
+    categories with scheduled releases score release days and off days differently."""
     t0 = time.monotonic()
     items, errors = await asyncio.to_thread(news_sources.collect, cat)
     timing["news_s"] = max(timing.get("news_s", 0.0), time.monotonic() - t0)
@@ -81,13 +123,36 @@ async def _score_category(cat: Category, now: datetime, sem: asyncio.Semaphore, 
     # When each headline the model read was published, so a prediction can tell news known before
     # the open from news that came out during the session.
     times = sorted((i["published"].isoformat() for i in items if i.get("published")), reverse=True)[:40]
+    plan = await _plan_for(cat, schedule)
+    mode = plan["mode"] if plan else "always"
+    sched = {"mode": mode}
+    if plan:
+        sched.update(schedule_note=plan["note"], release_events=[e["title"] for e in plan["events"]],
+                     next_release=next((f"{e['title']} ({e['date']})" for e in plan["upcoming"]), None))
+    calendar_txt = ""
+    if mode == "off_day":
+        items = _fresh(items, now)
+        if not items:
+            nxt = f" Next scheduled: {sched['next_release']}." if sched.get("next_release") else ""
+            return _quiet(cat, "Quiet: no scheduled release and no fresh news",
+                          f"Nothing in this category is scheduled today and no headlines came out in the last "
+                          f"{catalyst_schedule.FRESH_HOURS} hours, so it was skipped (no AI call) and left out "
+                          f"of the news score.{nxt}", **sched)
+        sources = [s for s in sources if s["published"] and s["published"] >= (now - timedelta(
+            hours=catalyst_schedule.FRESH_HOURS)).isoformat()]
+        calendar_txt = (f"{OFF_DAY_RULES}\n"
+                        + (f"Minor scheduled items today:\n{catalyst_schedule.event_lines(plan['minor'], now)}\n" if plan["minor"] else "")
+                        + (f"Next scheduled releases:\n{catalyst_schedule.event_lines(plan['upcoming'], now)}\n" if plan["upcoming"] else "")
+                        + "\n")
+    elif mode == "release":
+        calendar_txt = (f"{RELEASE_RULES}\nScheduled:\n{catalyst_schedule.event_lines(plan['events'] + plan['minor'], now)}\n\n")
     if not items:
         return {"key": cat.key, "name": cat.name, "score": 0, "confidence": 0.0,
                 "headline": "No recent headlines found", "rationale": "No news could be collected for this category"
-                + (f" ({len(errors)} sources failed)." if errors else "."), "key_events": [], "sources": []}
+                + (f" ({len(errors)} sources failed)." if errors else "."), "key_events": [], "sources": [], **sched}
     prompt = (
         f"Current date/time: {now:%A, %B %d, %Y %I:%M %p} ET.\n"
-        f"Category: {cat.name}\nWhat matters here: {cat.focus}.\n\n"
+        f"Category: {cat.name}\nWhat matters here: {cat.focus}.\n\n{calendar_txt}"
         f"Recent headlines (newest first):\n{news_sources.as_prompt_lines(items)}\n\n"
         "Score this category's impact on SPY for today's session."
     )
@@ -98,16 +163,24 @@ async def _score_category(cat: Category, now: datetime, sem: asyncio.Semaphore, 
             log.exception("scoring failed for %s", cat.key)
             return {"key": cat.key, "name": cat.name, "score": 0, "confidence": 0.0,
                     "headline": "Scoring failed", "rationale": f"The local model failed: {exc}",
-                    "key_events": [i["title"] for i in items[:5]], "sources": sources}
+                    "key_events": [i["title"] for i in items[:5]], "sources": sources, **sched}
+    score = max(-100, min(100, a.score))
+    if mode == "off_day" and abs(score) < catalyst_schedule.OFF_DAY_MIN:  # nothing that moves the index
+        return _quiet(cat, a.headline, f"{a.rationale} (Off day: nothing scheduled and its {score:+d} is under "
+                      f"{catalyst_schedule.OFF_DAY_MIN}, so it's left out of the news score.)",
+                      **{**sched, "key_events": a.key_events[:5], "sources": sources, "headline_count": len(items),
+                         "published_times": times, "model_score": score})
     return {"key": cat.key, "name": cat.name,
-            "score": max(-100, min(100, a.score)), "confidence": max(0.0, min(1.0, a.confidence)),
+            "score": score, "confidence": max(0.0, min(1.0, a.confidence)),
             "headline": a.headline, "rationale": a.rationale, "key_events": a.key_events[:5],
-            "sources": sources, "headline_count": len(items), "published_times": times}
+            "sources": sources, "headline_count": len(items), "published_times": times, **sched}
 
 
-async def run_scan(context, progress=None) -> dict:
+async def run_scan(context, progress=None, schedule=None) -> dict:
     """Run the full scan. `context` is an awaitable giving (technical_summary, todays_events); it is
     only needed for the summary at the end, so the caller can gather it while the news is scored.
+    `schedule` is an awaitable giving today's catalyst schedule (catalyst_schedule.build), awaited by
+    the scheduled categories once their headlines are in (None: every category is scored as usual).
     `progress(step, total, message)` is called as work completes."""
     from .config import settings
 
@@ -124,7 +197,8 @@ async def run_scan(context, progress=None) -> dict:
 
     if progress:
         progress(0, total, "Collecting news and scoring categories")
-    tasks = [asyncio.create_task(_score_category(c, now, sem, timing)) for c in CATEGORIES]
+    sched_task = asyncio.ensure_future(schedule) if schedule is not None else None
+    tasks = [asyncio.create_task(_score_category(c, now, sem, timing, sched_task)) for c in CATEGORIES]
     try:
         for fut in asyncio.as_completed(tasks):
             r = await fut
@@ -134,7 +208,7 @@ async def run_scan(context, progress=None) -> dict:
                 progress(done, total, f"Scored: {r['name']}")
         await warm
     except asyncio.CancelledError:  # the scan was stopped: stop the AI calls still running, too
-        for t in tasks + [warm]:
+        for t in tasks + [warm] + ([sched_task] if sched_task else []):
             t.cancel()
         if asyncio.iscoroutine(context):
             context.close()  # never reached: the charts and calendar part of the scan isn't needed
@@ -143,11 +217,7 @@ async def run_scan(context, progress=None) -> dict:
     timing["scoring_s"] = time.monotonic() - started
     technical_summary, todays_events = await context
 
-    cat_txt = "\n\n".join(
-        f"### {c['name']}: score {c['score']:+d} (confidence {c['confidence']:.1f})\n{c['headline']}\n"
-        f"{c['rationale']}\n" + "\n".join(f"- {e}" for e in c["key_events"])
-        for c in categories_out
-    )
+    cat_txt = "\n\n".join(_summary_block(c) for c in categories_out)
     from .event_results import result_text
 
     today = now.date().isoformat()
@@ -196,8 +266,26 @@ async def run_scan(context, progress=None) -> dict:
         "watch_today": s.watch_today,
         "risks": s.risks,
         "categories": categories_out,
+        "schedule": _schedule_info(sched_task),
         "timing": timing,
     }
+
+
+def _summary_block(c: dict) -> str:
+    if c.get("quiet"):
+        return f"### {c['name']}: quiet (nothing scheduled, nothing new; not counted)\n{c['headline']}"
+    tag = f" – scheduled release day: {', '.join(c['release_events'])}" if c.get("mode") == "release" else ""
+    return (f"### {c['name']}: score {c['score']:+d} (confidence {c['confidence']:.1f}){tag}\n{c['headline']}\n"
+            f"{c['rationale']}\n" + "\n".join(f"- {e}" for e in c["key_events"]))
+
+
+def _schedule_info(task) -> dict | None:
+    """What the calendar check knew, saved with the scan (None when it wasn't used or failed)."""
+    if task is None or not task.done() or task.cancelled() or task.exception():
+        return None
+    r = task.result()
+    return {"problems": r.get("problems") or [], "econ_through": r.get("econ_through"),
+            "release_days": {k: [e["title"] for e in p["events"]] for k, p in r["categories"].items() if p["events"]}}
 
 
 # ---------------------------------------------------------------- surprise news (final grade)

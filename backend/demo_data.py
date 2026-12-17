@@ -14,7 +14,7 @@ _SAMPLE = {
     "geopolitics": (-35, 0.7, "Shipping disruptions in the Red Sea flare up again; oil +2% overnight",
                     "Renewed attacks on commercial shipping push crude higher and revive inflation worries. "
                     "Not a new war, so the impact is moderate rather than extreme."),
-    "fed_rates": (15, 0.6, "Fed speakers lean patient; 10-year yield eases to 4.12%",
+    "fed_rates": (22, 0.6, "Fed speakers lean patient; 10-year yield eases to 4.12%",
                   "Two governors signalled no rush to hike, and yields slipped. Mildly supportive for equities."),
     "inflation": (-10, 0.5, "CPI due Thursday; consensus 0.3% m/m core",
                   "No release today. Positioning ahead of CPI tends to keep ranges tight until the print."),
@@ -32,12 +32,27 @@ _SAMPLE = {
 }
 
 
+# how the scan treated the categories with scheduled releases (catalyst_schedule.py)
+_MODES = {
+    "fed_rates": {"mode": "off_day", "next_release": "FOMC Minutes (in 6 days)"},
+    "inflation": {"mode": "quiet", "quiet": True, "next_release": "CPI m/m (Thursday)"},
+    "economy": {"mode": "release", "release_events": ["Unemployment Claims", "ISM Services PMI"]},
+    "earnings": {"mode": "release", "release_events": ["NVDA earnings"]},
+}
+
+
 def sample_brief() -> dict:
     cats = []
     for c in CATEGORIES:
         score, conf, headline, rationale = _SAMPLE[c.key]
+        mode = _MODES.get(c.key, {"mode": "always"})
+        if mode.get("quiet"):
+            score, conf = 0, 0.0
+            headline, rationale = "Quiet: no scheduled release, no fresh news", rationale + \
+                " Nothing new in the last 18 hours, so it was skipped and left out of the news score."
         cats.append({"key": c.key, "name": c.name, "score": score, "confidence": conf, "headline": headline,
-                     "rationale": rationale, "key_events": [headline], "sources": []})
+                     "rationale": rationale, "key_events": [] if mode.get("quiet") else [headline],
+                     "sources": [], **mode})
     return {
         "generated_at": datetime.now(ET).isoformat(),
         "summary": (
@@ -112,6 +127,7 @@ def demo_learning_history(days: int = 250, seed: int = 3):
     trng = np.random.default_rng(seed + 1000)  # scan timing and later news (kept apart so the market is unchanged)
     srng = np.random.default_rng(seed + 2000)  # surprise days (big news after the scan)
     frng = np.random.default_rng(seed + 3000)  # the simulated AI close forecast
+    mrng = np.random.default_rng(seed + 4000)  # release days of the scheduled categories
     model = learning.default_model()
     model["log"] = []
     preds, price = [], 480.0
@@ -126,8 +142,16 @@ def demo_learning_history(days: int = 250, seed: int = 3):
         for c in CATEGORIES:
             quiet = rng.random() < 0.55
             score = int(rng.normal(0, 8)) if quiet else int(np.clip(rng.normal(0, 40), -95, 95))
-            cats.append({"key": c.key, "score": score, "confidence": round(float(rng.uniform(0.4, 0.9)), 2),
-                         "headline": _SAMPLE[c.key][2]})
+            conf = round(float(rng.uniform(0.4, 0.9)), 2)
+            extra = {}
+            if c.key in _MODES:  # scheduled categories: about 1 day in 4 is a release day
+                if mrng.random() < 0.25:
+                    extra = {"mode": "release"}
+                elif abs(score) < 20:
+                    extra, score, conf = {"mode": "quiet", "quiet": True}, 0, 0.0
+                else:
+                    extra = {"mode": "off_day"}
+            cats.append({"key": c.key, "score": score, "confidence": conf, "headline": _SAMPLE[c.key][2], **extra})
         from .technicals import TECH_PARTS
 
         comps = [{"key": k, "name": TECH_PARTS[k], "weight": w, "detail": "",

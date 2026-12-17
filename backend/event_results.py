@@ -99,6 +99,8 @@ def due(events: list[dict], now: datetime | None = None) -> list[dict]:
     for e in events:
         if e.get("source") not in ("econ-feed", "yfinance") or e["date"] < oldest:
             continue
+        if e.get("importance") == "low":  # Fed speeches: no number to look up
+            continue
         if now < _released_at(e) + RELEASE_DELAY:
             continue
         r = have.get(event_key(e)) or {}

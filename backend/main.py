@@ -17,7 +17,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.responses import HTMLResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import calendar_service, chat, event_results, forecast, volatility, learning, market_data, news_watch, scoring, storage, user_settings
+from . import calendar_service, catalyst_schedule, chat, event_results, forecast, volatility, learning, market_data, news_watch, scoring, storage, user_settings
 from .config import FRONTEND_DIR, settings
 from .demo_data import sample_brief, sample_news_watch
 from .market_calendar import is_trading_day
@@ -34,6 +34,7 @@ calendar_state: dict = {"running": False, "error": None}
 quick_state: dict = {"running": False, "step": "", "last_run": None, "prices_at": None, "error": None}
 QUICK_TICK_SECONDS = 30  # how often the quick-update timer checks whether one is due
 RESULTS_WAIT = 120  # seconds the daily summary waits for event results still being looked up
+SCHEDULE_WAIT = 90  # seconds the scheduled categories wait for the calendar refresh
 QUICK_STEP_TIMEOUT = 90  # seconds; a slow data source can't keep a quick update "Updating…" forever
 FRESH_SCAN_MINUTES = 60  # a full scan younger than this isn't repeated at start-up or by the auto scan
 
@@ -376,8 +377,12 @@ async def _scan_work(trigger: str) -> None:
             async def fetch_market():
                 return await asyncio.to_thread(spy_technicals, True)
 
+            # The calendar is refreshed first: the categories with scheduled releases (inflation, the
+            # Fed, economic data, earnings) check it to see if today is a release day (catalyst_schedule.py).
+            calendar = asyncio.create_task(run_calendar_job())
+
             async def fetch_results():
-                await run_calendar_job()
+                await calendar
                 try:
                     found = await event_results.fill_all(calendar_service.fetched_events())
                     scan_state["results_found"] = found
@@ -386,7 +391,14 @@ async def _scan_work(trigger: str) -> None:
 
             market = asyncio.create_task(fetch_market())
             results = asyncio.create_task(fetch_results())
-            children += [market, results]
+            children += [calendar, market, results]
+
+            async def schedule():
+                try:  # never waits long: with no fresh calendar the categories are scored as usual
+                    await asyncio.wait_for(asyncio.shield(calendar), SCHEDULE_WAIT)
+                except asyncio.TimeoutError:
+                    log.warning("the calendar refresh is slow: using the calendar as last saved")
+                return todays_schedule()
 
             async def context():
                 t = await market
@@ -397,7 +409,9 @@ async def _scan_work(trigger: str) -> None:
                 return technical_summary(t), calendar_service.recent_events(3) + calendar_service.events_on(today_et())
 
             try:
-                brief = await run_scan(context(), progress)
+                sched = asyncio.create_task(schedule())
+                children.append(sched)
+                brief = await run_scan(context(), progress, sched)
             finally:
                 if not market.done():
                     market.cancel()
@@ -438,8 +452,37 @@ async def _scan_work(trigger: str) -> None:
         scan_state.update(running=False, saving=False, finished_at=datetime.now(ET).isoformat())
 
 
+CALENDAR_RETRY = timedelta(hours=1)  # an out-of-date calendar is retried by the quick update at most hourly
+
+
+def calendar_due(now: datetime | None = None) -> bool:
+    """Should the quick update refresh the calendar? Once a day, and again (hourly) while it's out of
+    date, e.g. Sunday/Monday before the new week's economic releases have been fetched."""
+    now = now or datetime.now(ET)
+    updated = (storage.load("calendar") or {}).get("updated_at")
+    if not updated or not updated.startswith(now.date().isoformat()):
+        return True
+    return bool(calendar_service.coverage(now.date())["problems"]) and \
+        now - datetime.fromisoformat(updated) >= CALENDAR_RETRY
+
+
+def todays_schedule(now: datetime | None = None) -> dict:
+    """Which news categories have a scheduled release today (see catalyst_schedule.py)."""
+    now = now or datetime.now(ET)
+    start = catalyst_schedule.window_start(now)
+    events = calendar_service.get_events((now.date() - start).days + catalyst_schedule.LOOKAHEAD_DAYS, start)
+    cov = calendar_service.coverage(now.date())
+    if cov["problems"] and calendar_state.get("error"):  # say why it's out of date
+        cov["problems"].append(f"the refresh just now failed ({calendar_state['error']})")
+    return catalyst_schedule.build(events, cov, now)
+
+
 async def run_calendar_job() -> None:
-    if calendar_state["running"] or settings.demo_mode:
+    if settings.demo_mode:
+        return
+    if calendar_state["running"]:  # already being refreshed (e.g. by a quick update): wait for that one
+        while calendar_state["running"]:
+            await asyncio.sleep(0.5)
         return
     calendar_state.update(running=True, error=None)
     try:
@@ -475,8 +518,7 @@ async def run_quick_update() -> None:
         if not settings.demo_mode:
             await step("Refreshing SPY prices", spy_technicals, True)  # fresh download, not the cache
             quick_state["prices_at"] = datetime.now(ET).isoformat()  # lets the page show new prices right away
-            cal = storage.load("calendar") or {}
-            if not (cal.get("updated_at") or "").startswith(today_et().isoformat()):
+            if calendar_due():
                 quick_state["step"] = "Refreshing calendar"
                 try:
                     await asyncio.wait_for(run_calendar_job(), QUICK_STEP_TIMEOUT)
@@ -680,7 +722,8 @@ async def calendar(days: int = 60):
     cached = storage.load("calendar") or {}
     start = today_et() - timedelta(days=35)  # include earlier dates of the visible month
     return {"events": calendar_service.get_events(days + 35, start), "updated_at": cached.get("updated_at"),
-            "refresh": calendar_state, "demo_mode": settings.demo_mode}
+            "refresh": calendar_state, "demo_mode": settings.demo_mode,
+            "coverage": calendar_service.coverage(today_et())}
 
 
 @app.post("/api/calendar/refresh")
