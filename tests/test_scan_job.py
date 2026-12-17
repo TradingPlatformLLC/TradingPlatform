@@ -18,7 +18,11 @@ def stubs(tmp_path, monkeypatch):
 
     monkeypatch.setattr(llm, "check_ready", ready)
     monkeypatch.setattr(main, "spy_technicals", lambda force=False: {"score": 10})
-    monkeypatch.setattr(main, "technical_summary", lambda t: "SPY")
+    monkeypatch.setattr(main, "technical_summary", lambda t, model=None: "SPY")
+
+    async def no_forecast(brief, tech):
+        return None
+    monkeypatch.setattr(main, "make_day_forecast", no_forecast)
     monkeypatch.setattr(main.calendar_service, "events_on", lambda d: [])
     monkeypatch.setattr(main.calendar_service, "recent_events", lambda days=3: [])
     refreshed = []
@@ -27,7 +31,7 @@ def stubs(tmp_path, monkeypatch):
         refreshed.append(1)
     monkeypatch.setattr(main, "run_calendar_job", no_refresh)
     saved = []
-    monkeypatch.setattr(main, "save_scan_results", lambda brief, tech: saved.append(brief) or {})
+    monkeypatch.setattr(main, "save_scan_results", lambda brief, tech, fc=None: saved.append(brief) or {})
     main.scan_state.update(running=False, status="idle")
     return saved
 
@@ -171,3 +175,19 @@ def test_stopping_run_scan_cancels_its_ai_calls(monkeypatch):
         await asyncio.sleep(0.05)
     asyncio.run(go())
     assert running and len(cancelled) == len(running)
+
+
+def test_the_first_scan_of_the_day_saves_a_close_forecast(monkeypatch, stubs):
+    got = {}
+
+    async def fc(brief, tech):
+        return {"change_pct": 0.4}
+    monkeypatch.setattr(main, "make_day_forecast", fc)
+    monkeypatch.setattr(main, "save_scan_results", lambda brief, tech, f=None: got.setdefault("fc", f) or {})
+
+    async def fake_scan(context, progress=None):
+        await context
+        return {"generated_at": "2026-12-16T09:00:00-05:00", "categories": []}
+    monkeypatch.setattr(news_agent, "run_scan", fake_scan)
+    asyncio.run(main.run_scan_job())
+    assert got["fc"] == {"change_pct": 0.4} and main.scan_state["forecast"] == {"change_pct": 0.4}

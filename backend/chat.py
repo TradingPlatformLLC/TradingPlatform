@@ -86,6 +86,14 @@ HOW_SCORES_WORK = f"""HOW THE APP'S NUMBERS ARE MADE (use this to explain; never
    the next week is priced hotter (usually a scheduled event). The market's expected move is the at-the-money
    SPY straddle (call + put) for the expiry matching "What I trade", compared with the VIX-based estimate for
    the same time left (VIX/100 x price x sqrt(trading days left/252)); 20%+ above it = an event is priced in.
+   THE DAY'S FORECAST (the real prediction): the first full scan of each trading day also predicts where SPY
+   CLOSES that day: direction (up / down / flat = under half an expected move), % change from the previous
+   close, the closing price, a likely closing range and the chance of closing up. Two forecasts are blended:
+   the AI forecast (one call that reads everything: news, all three charts, the move so far, volatility, the
+   options market's expected move, events and its own track record) and the formula forecast (the learned
+   day score as a move: 40 points = one VIX-expected daily move). The blend weight is learned: after each
+   graded day it moves toward whichever was closer. Score History grades the forecast against the real close
+   (direction right or wrong, the miss in % and in expected moves, whether the close landed in the range).
    SURPRISE NEWS: at the final grade (after the close) the app does one last headline check, then the
    AI scores ONLY the headlines that came out after the scan, with the same rubric (e.g. a war announced
    at noon: Geopolitics -85). The morning scores are never changed, and the day still counts as a hit or
@@ -165,6 +173,21 @@ def _prediction_detail(p: dict, names: dict) -> list[str]:
         out.append("Input grades (vs the move after the scan): " + ", ".join(
             f"{k} {_signed(v['score'])} {'right' if v['hit'] else 'wrong'}" if v.get("side") else f"{k} no call"
             for k, v in g.items()))
+    fc = p.get("forecast")
+    if fc:
+        r = fc.get("result")
+        out.append(f"CLOSE FORECAST (made {str(fc.get('made_at', ''))[11:16]} ET): {fc['direction']}, {fc['change_pct']:+.2f}% "
+                   f"to {fc['close']} (likely {fc['range'][0]}-{fc['range'][1]})"
+                   + (f", {fc['prob_up']}% chance of closing up" if fc.get("prob_up") is not None else "")
+                   + f", confidence {fc.get('confidence')}. AI forecast "
+                   + (f"{fc['ai_pct']:+.2f}%" if fc.get("ai_pct") is not None else "unavailable")
+                   + f", formula {fc['formula_pct']:+.2f}% (day score {fc.get('day_score', 0):+.0f}), blended "
+                   f"{fc['blend_ai'] * 100:.0f}% AI. Drivers: {'; '.join(fc.get('drivers') or [])}. "
+                   f"Risks: {'; '.join(fc.get('risks') or [])}. {fc.get('reasoning', '')}")
+        if r:
+            out.append(f"Forecast result: closed {r['close']} ({r['actual_pct']:+.2f}%, {r['actual_direction']}): direction "
+                       f"{'RIGHT' if r['direction_hit'] else 'WRONG'}, missed by {r['miss_pct']:+.2f}% ({r['miss_em']} expected "
+                       f"moves), close {'inside' if r['in_range'] else 'outside'} the range.")
     sp = p.get("surprise") or {}
     if sp.get("status") == "scored":
         so = (oc or {}).get("surprise")
@@ -357,6 +380,10 @@ def snapshot(dash: dict, history: dict | None, page: str, asked: str = "", chart
         if f.get("signals"):
             out.append("Signals: " + "; ".join(f"{s['text']} ({s['tone']})" for s in f["signals"]))
 
+    sv = dash.get("saved_prediction") or {}
+    if sv.get("forecast"):
+        out += ["", *[x for x in _prediction_detail({**sv, "label": "", "categories": []}, {})
+                      if x.startswith("CLOSE FORECAST")]]
     # --- calendar
     ev = dash.get("events_today") or []
     from .event_results import result_text
@@ -410,10 +437,23 @@ def snapshot(dash: dict, history: dict | None, page: str, asked: str = "", chart
         for p in graded:
             oc = p["outcome"]
             parts = ", ".join(f"{c['name'].split(' (')[0]} {_signed(c['score'])}" for c in p.get("tech_components") or [])
-            out.append(f"- {p['target_date']}: predicted {_signed(p['overall'])} (news {_signed(p['news_score'])}, "
+            fr = (p.get("forecast") or {}).get("result")
+            fc_txt = (f"; close forecast {p['forecast']['change_pct']:+.2f}% vs actual {fr['actual_pct']:+.2f}% "
+                      f"({'right' if fr['direction_hit'] else 'wrong'})") if fr else ""
+            out.append(f"- {p['target_date']}{fc_txt}: predicted {_signed(p['overall'])} (news {_signed(p['news_score'])}, "
                        f"tech {_signed(p['tech_score'])}{'; ' + parts if parts else ''}) -> SPY {oc.get('return_pct', 0):+.2f}%, "
                        f"actual score {_signed(oc.get('actual_score'))}, "
                        f"{'right call' if oc.get('direction_hit') else 'wrong call'}")
+        fst = st.get("forecast") or {}
+        if fst.get("count"):
+            out.append(f"Close forecast record: {fst['count']} days, direction right {fst['hit_rate']}% (SPY closed up on "
+                       f"{fst['always_up_rate']}% of them), average miss {fst['avg_miss_pct']}% ({fst['avg_miss_em']} expected "
+                       f"moves), bias {fst['bias_pct']:+.2f}%, close inside the range {fst['in_range_rate']}%; AI forecast "
+                       f"average miss {fst['ai_avg_miss_pct']}% vs formula {fst['formula_avg_miss_pct']}%. Current blend: "
+                       f"{(m.get('forecast_blend') or {}).get('ai', 0.6) * 100:.0f}% AI.")
+        today_fc = next((p for p in history.get("predictions", []) if p.get("forecast") and not p["forecast"].get("result")), None)
+        if today_fc:
+            out += ["", *[x for x in _prediction_detail(today_fc, names) if x.startswith(("CLOSE FORECAST", "###"))]]
         for p in history.get("predictions", []):
             v = p.get("preview")
             if p.get("outcome") or not v:
