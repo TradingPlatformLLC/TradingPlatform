@@ -1381,10 +1381,15 @@ function timingText(t) {
 function renderScan(s) {
   lastScanState = s;
   const bar = $("scanBar");
-  $("scanBtn").disabled = s.running;
-  $("scanBtn").textContent = s.running ? "Scanning…" : "Run full scan";
+  // While a scan runs, the same button stops it (except in the last second or two, while it saves).
+  const btn = $("scanBtn");
+  btn.disabled = !!(s.running && s.saving);
+  btn.textContent = !s.running ? "Run full scan" : s.saving ? "Saving…" : s.message === "Stopping…" ? "Stopping…" : "Stop scan";
+  btn.classList.toggle("stop-btn", !!s.running);
+  btn.title = s.running ? "Stop this full scan – nothing from it is saved, and you can start a new one any time"
+    : "Full AI scan: read and score every news category and write a new briefing – takes a few minutes";
   bar.classList.toggle("done", !s.running && s.status === "done");
-  bar.classList.toggle("failed", !s.running && s.status === "failed");
+  bar.classList.toggle("failed", !s.running && (s.status === "failed" || s.status === "stopped"));
   $("scanClose").hidden = s.running;
   bar.hidden = false;
   if (s.running) {
@@ -1406,6 +1411,9 @@ function renderScan(s) {
       + timingText(s.timing);
   } else if (s.status === "failed") {
     $("scanMsg").textContent = "✕ Scan failed – see the message above";
+  } else if (s.status === "stopped") {
+    $("scanFill").style.width = "0";
+    $("scanMsg").textContent = `■ Scan stopped${s.finished_at ? ` at ${fmtTime(s.finished_at)}` : ""} – nothing from it was saved. The dashboard still shows the previous scan.`;
   } else if (s.status === "skipped") {
     $("scanFill").style.width = "0";
     $("scanMsg").textContent = `ℹ ${s.message}`;
@@ -1437,6 +1445,15 @@ async function pollScan() {
 }
 
 $("scanBtn").onclick = async () => {
+  if (lastScanState?.running) {  // the button reads "Stop scan"
+    if (!confirm("Stop the full scan? Nothing from this scan will be saved.")) return;
+    try {
+      const r = await api("/api/scan/stop", { method: "POST" });
+      if (r.result === "stopped") renderScan({ ...lastScanState, message: "Stopping…" });
+      if (!scanPolling) { scanPolling = true; setTimeout(pollScan, 800); }
+    } catch (e) { showError(e.message); }
+    return;
+  }
   try {
     await api("/api/scan", { method: "POST" });
     renderScan({ running: true, step: 0, total: 0, message: "Starting scan", trigger: "manual" });

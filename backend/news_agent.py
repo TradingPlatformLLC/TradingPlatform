@@ -125,14 +125,21 @@ async def run_scan(context, progress=None) -> dict:
     if progress:
         progress(0, total, "Collecting news and scoring categories")
     tasks = [asyncio.create_task(_score_category(c, now, sem, timing)) for c in CATEGORIES]
-    for fut in asyncio.as_completed(tasks):
-        r = await fut
-        results[r["key"]] = r
-        done += 1
-        if progress:
-            progress(done, total, f"Scored: {r['name']}")
+    try:
+        for fut in asyncio.as_completed(tasks):
+            r = await fut
+            results[r["key"]] = r
+            done += 1
+            if progress:
+                progress(done, total, f"Scored: {r['name']}")
+        await warm
+    except asyncio.CancelledError:  # the scan was stopped: stop the AI calls still running, too
+        for t in tasks + [warm]:
+            t.cancel()
+        if asyncio.iscoroutine(context):
+            context.close()  # never reached: the charts and calendar part of the scan isn't needed
+        raise
     categories_out = [results[c.key] for c in CATEGORIES]
-    await warm
     timing["scoring_s"] = time.monotonic() - started
     technical_summary, todays_events = await context
 

@@ -302,21 +302,53 @@ def save_scan_results(brief: dict, tech: dict) -> dict:
     return learning.record_prediction(brief, tech, learning.load_model())
 
 
-async def run_scan_job(trigger: str = "manual") -> None:
-    from .news_agent import run_scan
+_scan_task: dict = {"task": None}  # the running scan, so "Stop scan" can cancel it
 
+
+async def run_scan_job(trigger: str = "manual") -> None:
+    """Run a full scan as its own task, so it can be stopped (stop_scan) without stopping whatever
+    started it (the start-up check or the scheduled-scan loop)."""
     if scan_state["running"]:
         return
     scan_state.update(running=True, status="running", step=0, total=0, message="Starting scan", error=None,
                       trigger=trigger, history_kept_from=None, timing=None, filled=[], not_saved=None, results_found=None,
-                      started_at=datetime.now(ET).isoformat(), finished_at=None)
+                      saving=False, started_at=datetime.now(ET).isoformat(), finished_at=None)
+    task = asyncio.create_task(_scan_work(trigger))
+    _scan_task["task"] = task
+    try:
+        await asyncio.wait({task})  # returns even when the scan is stopped
+    except asyncio.CancelledError:  # whatever started the scan is shutting down: stop the scan too
+        task.cancel()
+        raise
+    finally:
+        _scan_task["task"] = None
+
+
+def stop_scan() -> str:
+    """Stop the running full scan. Returns "stopped", "not running" or "saving" (too late to stop)."""
+    task = _scan_task["task"]
+    if not scan_state["running"] or task is None or task.done():
+        return "not running"
+    if scan_state.get("saving"):
+        return "saving"
+    scan_state["message"] = "Stopping…"
+    task.cancel()
+    return "stopped"
+
+
+async def _scan_work(trigger: str) -> None:
+    from .news_agent import run_scan
+
+    children: list[asyncio.Task] = []  # background parts of the scan, cancelled if it's stopped
 
     def progress(step: int, total: int, message: str) -> None:
         scan_state.update(step=step, total=total, message=message)
 
     try:
-        if settings.demo_mode:
-            await asyncio.sleep(1)
+        if settings.demo_mode:  # a few seconds of steps, like a real scan (so Stop can be tried)
+            for i, name in enumerate(["Collecting news", "Scoring categories", "Writing the daily summary"]):
+                progress(i, 3, name)
+                await asyncio.sleep(2)
             brief = sample_brief()
         else:
             from . import llm
@@ -340,6 +372,7 @@ async def run_scan_job(trigger: str = "manual") -> None:
 
             market = asyncio.create_task(fetch_market())
             results = asyncio.create_task(fetch_results())
+            children += [market, results]
 
             async def context():
                 t = await market
@@ -360,8 +393,8 @@ async def run_scan_job(trigger: str = "manual") -> None:
             except Exception:
                 pass
             scan_state["timing"] = brief.get("timing")
-            scan_state["message"] = "Saving results and updating score history"
-            rec = await asyncio.to_thread(save_scan_results, brief, tech)
+            scan_state.update(message="Saving results and updating score history", saving=True)  # too late to stop
+            rec = await asyncio.shield(asyncio.to_thread(save_scan_results, brief, tech))
             if rec and rec.get("saved") is False:
                 scan_state["not_saved"] = rec.get("reason")  # evening, weekend or holiday: no prediction
             if rec and rec.get("kept"):
@@ -369,12 +402,19 @@ async def run_scan_job(trigger: str = "manual") -> None:
                 scan_state["filled"] = rec.get("filled") or []  # chart scores the first scan was missing
         scan_state.update(step=scan_state["total"] or 1, total=scan_state["total"] or 1,
                           message="Scan finished", status="done")
+    except asyncio.CancelledError:
+        log.info("full scan stopped by the user")
+        scan_state.update(message="Scan stopped – nothing from it was saved", status="stopped")
+        raise
     except Exception as exc:
         log.exception("scan failed")
         scan_state["error"] = f"{type(exc).__name__}: {exc}"
         scan_state.update(message="Scan failed", status="failed")
     finally:
-        scan_state.update(running=False, finished_at=datetime.now(ET).isoformat())
+        for t in children:
+            if not t.done():
+                t.cancel()
+        scan_state.update(running=False, saving=False, finished_at=datetime.now(ET).isoformat())
 
 
 async def run_calendar_job() -> None:
@@ -598,6 +638,14 @@ async def start_scan():
         raise HTTPException(409, "a scan is already running")
     asyncio.create_task(run_scan_job())
     return {"started": True}
+
+
+@app.post("/api/scan/stop")
+async def stop_scan_endpoint():
+    result = stop_scan()
+    if result == "saving":
+        raise HTTPException(409, "The scan is already saving its results – it will finish in a moment.")
+    return {"result": result}
 
 
 @app.get("/api/scan")

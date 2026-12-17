@@ -427,3 +427,6 @@ table.kv td:last-child { text-align: right; }
 .vol-chip.term-backwardation { color: #ff6b6b; border-color: rgba(255, 107, 107, 0.5); }
 .vol-chip.term-contango { color: var(--text-secondary); }
 .vol-move { margin: 8px 0 4px; }
+
+.btn.primary.stop-btn { background: #b8392f; border-color: #b8392f; }
+.btn.primary.stop-btn:hover { background: #cf4337; }
