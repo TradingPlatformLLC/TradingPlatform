@@ -106,3 +106,27 @@ def test_calendar_keeps_past_earnings_and_feed_numbers(monkeypatch):
     assert "NVDA earnings" in titles
     retail = next(e for e in out["fetched_events"] if e["title"] == "Retail Sales m/m")
     assert (retail["forecast"], retail["previous"], retail["actual"]) == ("0.3%", "0.1%", "0.6%")
+
+
+@pytest.mark.parametrize("raw, headlines, expect", [
+    ("}2.3", ["Philly Fed index plunges to -2.3 in December, far below forecasts"], "-2.3"),   # garbled minus
+    ("2.3", ["Philly Fed manufacturing index falls to minus 2.3"], "-2.3"),                    # dropped minus
+    ("−2.3", ["Philly Fed index drops to -2.3"], "-2.3"),                                      # unicode minus
+    ("+0.6%", ["US retail sales rise 0.6% in November"], "+0.6%"),
+    ("227k", ["Jobless claims fall to 227,000"], "227K"),
+    ("2.3%", ["Economists saw prices up 2.1-2.3% in the range"], "2.3%"),   # a hyphen in a range isn't a sign
+    ("4.5", ["Philly Fed index rises to 2.3"], None),                        # not in the headlines: not saved
+    ("}2.3", ["Index at 2.3 after -2.3 last month"], None),                  # ambiguous and unreadable: no guess
+    ("found it", ["Index at 2.3"], None),
+])
+def test_the_ais_number_must_be_in_the_headlines(raw, headlines, expect):
+    assert event_results.clean_actual(raw, headlines) == expect
+
+
+def test_a_garbled_saved_result_is_hidden_and_looked_up_again():
+    philly = {**RETAIL, "title": "Philly Fed Manufacturing Index", "forecast": "12.3", "previous": "6.3"}
+    key = event_results.event_key(philly)
+    storage.save("event_results", {key: {"status": "final", "actual": "}2.3", "forecast": "12.3",
+                                         "vs_forecast": "below", "source": "News headlines (read by the AI)"}})
+    assert "result" not in event_results.attach([philly])[0]
+    assert event_results.due([philly], datetime(2026, 12, 15, 10, 0, tzinfo=ET)) == [philly]

@@ -69,6 +69,58 @@ def number(text: str | None) -> float | None:
     return v * _SCALE.get(rest, 1)
 
 
+# A reported number as the AI must give it: optional sign, digits, optional unit ("-2.3", "+0.6%", "227K").
+_CLEAN = re.compile(r"^[+-]?\d[\d,]*(?:\.\d+)?(?:%|[KMBT])?$")
+_AI_NUM = re.compile(r"([+\-−]?)\s*(\d[\d,]*(?:\.\d+)?)\s*(%|[kmbt](?![a-z]))?", re.I)
+# A number in a headline, with its sign: "-2.3", "minus 2.3", "+0.6%". A hyphen counts as a minus sign
+# only when it doesn't follow a letter or digit (so "2.1-2.3%" isn't read as -2.3).
+_HEADLINE_NUM = re.compile(r"(?:(?<![\w.])([\-−+])|\b(minus|negative)\s+)?(\d[\d,]*(?:\.\d+)?)\s*(%|[kmbt](?![a-z]))?", re.I)
+
+
+def _scaled(digits: str, unit: str | None) -> float:
+    return float(digits.replace(",", "")) * _SCALE.get((unit or "").lower(), 1)
+
+
+def clean_actual(raw: str, headlines: list[str]) -> str | None:
+    """The AI's number, checked against the headlines it read. Returns it tidied ("−2.3" -> "-2.3"),
+    or None when no headline states that number (so it isn't saved and the next scan tries again).
+    The sign is taken from the headlines: a small model sometimes garbles or drops a minus sign
+    (e.g. "}2.3" for "-2.3")."""
+    m = _AI_NUM.search(raw or "")
+    if not m:
+        return None
+    ai_sign = {"−": "-"}.get(m.group(1), m.group(1))
+    garbled = bool(raw[:m.start()].strip()) and not ai_sign  # junk where a sign would be
+    value = _scaled(m.group(2), m.group(3))
+    signs = set()
+    for h in headlines:
+        for hm in _HEADLINE_NUM.finditer(h):
+            if abs(_scaled(hm.group(3), hm.group(4)) - value) <= abs(value) * 1e-9:
+                neg = hm.group(1) in ("-", "−") or bool(hm.group(2))
+                signs.add("-" if neg else "+")
+    if not signs:
+        return None
+    if len(signs) == 1:
+        sign = signs.pop()
+    elif not garbled:
+        sign = "-" if ai_sign == "-" else "+"
+    else:
+        return None  # both 2.3 and -2.3 appear and the AI's sign is unreadable: don't guess
+    unit = (m.group(3) or "").upper() if m.group(3) != "%" else "%"
+    shown = "-" if sign == "-" else ("+" if ai_sign == "+" else "")
+    return f"{shown}{m.group(2)}{unit}"
+
+
+def valid(r: dict) -> bool:
+    """A saved result fit to show. Results the AI read from headlines must be a clean number (older
+    versions saved the AI's text as typed, e.g. "}2.3"); those are looked up again."""
+    if r.get("status") != "final":
+        return False
+    if (r.get("source") or "").startswith("News headlines"):
+        return bool(_CLEAN.match(r.get("actual") or ""))
+    return True
+
+
 def compare(actual: str | None, forecast: str | None) -> str:
     """'above', 'below' or 'in line' with the forecast; 'unknown' when either isn't a number."""
     a, f = number(actual), number(forecast)
@@ -104,7 +156,7 @@ def due(events: list[dict], now: datetime | None = None) -> list[dict]:
         if now < _released_at(e) + RELEASE_DELAY:
             continue
         r = have.get(event_key(e)) or {}
-        if r.get("status") == "final" or r.get("attempts", 0) >= MAX_ATTEMPTS:
+        if valid(r) or (r.get("status") != "final" and r.get("attempts", 0) >= MAX_ATTEMPTS):
             continue
         out.append(e)
     return sorted(out, key=_released_at, reverse=True)
@@ -118,7 +170,7 @@ def attach(events: list[dict]) -> list[dict]:
         r = have.get(event_key(e))
         if not r and e.get("actual"):  # the calendar feed had the number itself
             r = feed_result(e)
-        out.append({**e, "result": r} if r and r.get("status") == "final" else e)
+        out.append({**e, "result": r} if r and valid(r) else e)
     return out
 
 
@@ -234,8 +286,12 @@ async def find_release(e: dict, collect=None) -> dict:
     r = await llm.structured(SYSTEM_RESULT, prompt, ReleaseResult)
     if not r.found or not r.actual.strip():
         return {"status": "pending", "reason": "the headlines don't state the number yet"}
-    vs = compare(r.actual, e.get("forecast"))
-    return {"status": "final", "actual": r.actual.strip(), "forecast": e.get("forecast") or None,
+    actual = clean_actual(r.actual, [i["title"] for i in items])
+    if not actual:
+        log.warning("%s: the AI's number %r isn't in the headlines; not saved", e["title"], r.actual)
+        return {"status": "pending", "reason": "the number the AI gave isn't in the headlines"}
+    vs = compare(actual, e.get("forecast"))
+    return {"status": "final", "actual": actual, "forecast": e.get("forecast") or None,
             "previous": e.get("previous") or None, "vs_forecast": vs if vs != "unknown" else r.vs_forecast,
             "summary": r.summary.strip(), "source": "News headlines (read by the AI)",
             "headlines": [{"title": i["title"], "url": i.get("url")} for i in items[:3]],

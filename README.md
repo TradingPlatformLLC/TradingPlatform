@@ -88,7 +88,9 @@ Once an event has happened, every **full scan** fills in its **actual result**: 
 m/m "Actual 0.6% · forecast 0.3% · previous 0.1% – above forecast", or an earnings report's EPS
 against the estimate. Economic numbers come from the calendar feed when it has them; otherwise the
 AI reads the headlines published since the release and takes the number only if a headline states
-it (if not, the next full scan tries again, for up to a week). Earnings results come from Yahoo
+it (if not, the next full scan tries again, for up to a week). The app then checks that number
+against the headlines itself: it's only saved if a headline really contains it, and the sign comes
+from the headline (a small model sometimes garbles or drops a minus sign). Earnings results come from Yahoo
 Finance, and the last two weeks' earnings stay on the calendar. Results show in the calendar, the
 event pop-up, today's events on the dashboard, the daily AI summary and Ask AI.
 Fed officials' scheduled speeches are listed too (as low impact). Under the month, the Calendar page
