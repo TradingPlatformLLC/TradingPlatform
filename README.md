@@ -253,7 +253,10 @@ window open while you use the app; close it to stop the app.
    uvicorn backend.main:app --reload
    ```
 3. Open http://localhost:8000. A full scan starts by itself when the program starts (see below);
-   you can run another any time with **Run full scan**.
+   you can run another any time with **Run full scan**. While a scan runs (started by you, at
+   start-up or on the schedule) the button turns red and reads **Stop scan**: click it to stop the
+   scan and its AI calls. Nothing from a stopped scan is saved, and the dashboard keeps the previous
+   scan. In its last second or two, while it saves, a scan can no longer be stopped.
 
 - **Choosing a model:** the default is `qwen3.5:9b`, which fits a 12 GB graphics card. Set
   `OLLAMA_MODEL` in `.env` to use any other model you've pulled with `ollama pull`: `qwen3.5:4b`

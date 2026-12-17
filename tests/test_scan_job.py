@@ -1,6 +1,7 @@
 """The scan job must end in a clear finished (or failed) state, never stuck on a step."""
 
 import asyncio
+from types import SimpleNamespace
 
 import pytest
 
@@ -95,3 +96,78 @@ def test_every_full_scan_refreshes_the_calendar_and_looks_up_results(monkeypatch
     monkeypatch.setattr(news_agent, "run_scan", fake_scan)
     asyncio.run(main.run_scan_job())
     assert calls == ["fill"] and main.scan_state["results_found"] == {"earnings": 1, "releases": 2}
+
+
+def test_a_running_scan_can_be_stopped_and_saves_nothing(monkeypatch, stubs):
+    started, cancelled = asyncio.Event(), []
+
+    async def slow_scan(context, progress=None):
+        started.set()
+        try:
+            await asyncio.sleep(60)
+        except asyncio.CancelledError:
+            cancelled.append(True)
+            context.close()
+            raise
+    monkeypatch.setattr(news_agent, "run_scan", slow_scan)
+
+    async def go():
+        job = asyncio.create_task(main.run_scan_job("auto"))
+        await started.wait()
+        assert main.stop_scan() == "stopped"
+        await job  # whoever started the scan carries on normally
+        return job
+
+    job = asyncio.run(go())
+    assert not job.cancelled() and cancelled == [True]
+    assert main.scan_state["status"] == "stopped" and not main.scan_state["running"]
+    assert stubs == []  # nothing saved
+    assert main.stop_scan() == "not running"
+
+
+def test_a_scan_that_is_saving_is_not_stopped(monkeypatch, stubs):
+    main.scan_state.update(running=True, saving=True)
+    main._scan_task["task"] = SimpleNamespace(done=lambda: False, cancel=lambda: None)
+    try:
+        assert main.stop_scan() == "saving"
+    finally:
+        main._scan_task["task"] = None
+        main.scan_state.update(running=False, saving=False)
+
+
+def test_stopping_run_scan_cancels_its_ai_calls(monkeypatch):
+    from datetime import datetime, timezone
+
+    from backend import news_sources
+
+    running, cancelled = [], []
+
+    async def hang(system, prompt, cls, retries=2):
+        running.append(1)
+        try:
+            await asyncio.sleep(60)
+        except asyncio.CancelledError:
+            cancelled.append(1)
+            raise
+
+    async def nothing():
+        return None
+    monkeypatch.setattr(news_sources, "collect", lambda cat: ([{"title": "t", "source": "s", "url": "u",
+                                                                "published": datetime.now(timezone.utc), "summary": ""}], []))
+    monkeypatch.setattr(llm, "structured", hang)
+    monkeypatch.setattr(llm, "warm_up", nothing)
+
+    async def go():
+        async def ctx():
+            return "SPY", []
+        scan = asyncio.create_task(news_agent.run_scan(ctx()))
+        while not running:
+            await asyncio.sleep(0.01)
+        scan.cancel()
+        try:
+            await scan
+        except asyncio.CancelledError:
+            pass
+        await asyncio.sleep(0.05)
+    asyncio.run(go())
+    assert running and len(cancelled) == len(running)
