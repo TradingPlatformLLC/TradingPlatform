@@ -177,6 +177,16 @@ function renderDashboard(d) {
     + `Walk me through the news score and the ${FRAME_INFO[view.span].name} technical score.`;
   $("alignment").className = `alignment ${o.alignment.status}`;
   $("alignment").textContent = o.alignment.text;
+  const sp = d.saved_prediction, f = sp?.forecast;
+  $("todayForecast").hidden = !f;
+  if (f) {
+    const r = f.result;
+    $("todayForecast").innerHTML = `<div class="card-title">Today's close forecast <span class="muted small">· saved ${esc(fmtTime(f.made_at))}</span></div>
+      <div><span class="${f.direction === "up" ? "bull" : f.direction === "down" ? "bear" : "muted"}-text"><strong>${ARROW[f.direction]} ${esc(f.direction)} ${pct2(f.change_pct)}</strong></span>
+        → close <strong>${fmt(f.close, 2)}</strong> <span class="muted small">· likely ${fmt(f.range[0], 2)}–${fmt(f.range[1], 2)}${f.prob_up != null ? ` · ${f.prob_up}% chance up` : ""}</span></div>
+      ${r ? `<div class="small">Closed ${fmt(r.close, 2)} (${pct2(r.actual_pct)}) – <span class="hit ${r.direction_hit ? "yes" : "no"}">${r.direction_hit ? "✓ right" : "✗ wrong"}</span></div>`
+        : `<div class="muted small">SPY now ${fmt(t.price, 2)} (${pct2(t.change_pct)}). Graded at the close in Score History.</div>`}`;
+  }
 
   setScore($("newsScore"), o.news_score);
   $("newsLabel").textContent = labelFor(o.news_score);
@@ -1058,19 +1068,70 @@ function renderInputs(h) {
     }).join("");
 }
 
+// The day's close forecast (forecast.py): direction, % change from the previous close, the closing price.
+const ARROW = { up: "▲", down: "▼", flat: "■" };
+const pct2 = (x) => `${x >= 0 ? "+" : ""}${fmt(x, 2)}%`;
+function fcCell(p) {
+  const f = p.forecast;
+  if (!f) return `<td><span class="muted small" title="Saved before forecasts were added, or the scan couldn't make one">–</span></td>`;
+  const r = f.result;
+  const tip = r ? `Forecast ${pct2(f.change_pct)} → ${fmt(f.close, 2)} (range ${fmt(f.range[0], 2)}–${fmt(f.range[1], 2)}). Closed ${fmt(r.close, 2)} (${pct2(r.actual_pct)}): direction ${r.direction_hit ? "right" : "wrong"}, missed by ${pct2(r.miss_pct)}, ${r.in_range ? "inside" : "outside"} the range.`
+    : `Forecast ${pct2(f.change_pct)} → ${fmt(f.close, 2)}, likely ${fmt(f.range[0], 2)}–${fmt(f.range[1], 2)} – graded at the close`;
+  const cls = f.direction === "up" ? "bull" : f.direction === "down" ? "bear" : "muted";
+  return `<td title="${esc(tip)}"><span class="${cls}-text"><strong>${ARROW[f.direction]} ${pct2(f.change_pct)}</strong></span>
+    <span class="muted small">→ ${fmt(f.close, 2)}</span>${r ? ` <span class="hit ${r.direction_hit ? "yes" : "no"}">${r.direction_hit ? "✓" : "✗"}</span>` : ""}</td>`;
+}
+function forecastHtml(p) {  // the pop-up's forecast section
+  const f = p.forecast;
+  if (!f) return "";
+  const r = f.result;
+  return `<h4>Close forecast</h4>
+    <div class="numbers"><span class="${f.direction === "up" ? "bull" : f.direction === "down" ? "bear" : "muted"}-text"><strong>${ARROW[f.direction]} ${esc(f.direction)} ${pct2(f.change_pct)}</strong></span>
+      → close <strong>${fmt(f.close, 2)}</strong> · likely ${fmt(f.range[0], 2)} – ${fmt(f.range[1], 2)}${f.prob_up != null ? ` · ${f.prob_up}% chance of closing up` : ""} · confidence ${esc(f.confidence || "–")}</div>
+    <p class="muted small">Made ${esc(fmtTime(f.made_at))} with SPY at ${fmt(f.spy_at_forecast, 2)} (previous close ${fmt(f.prev_close, 2)}).
+      AI forecast ${f.ai_pct != null ? pct2(f.ai_pct) : "unavailable"} · formula from the day score ${signed(f.day_score)}: ${pct2(f.formula_pct)} · blended ${Math.round(f.blend_ai * 100)}% AI.</p>
+    ${f.reasoning ? `<p>${esc(f.reasoning)}</p>` : ""}
+    ${f.drivers?.length ? `<div class="muted small">Drivers</div><ul>${f.drivers.map((d) => `<li>${esc(d)}</li>`).join("")}</ul>` : ""}
+    ${f.risks?.length ? `<div class="muted small">What would make it wrong</div><ul>${f.risks.map((d) => `<li>${esc(d)}</li>`).join("")}</ul>` : ""}
+    ${r ? `<p><strong>Result:</strong> closed ${fmt(r.close, 2)} (${pct2(r.actual_pct)}, ${esc(r.actual_direction)}) –
+      <span class="hit ${r.direction_hit ? "yes" : "no"}">${r.direction_hit ? "✓ direction right" : "✗ direction wrong"}</span>,
+      missed by ${pct2(r.miss_pct)} (${fmt(r.miss_em, 2)} expected moves), close ${r.in_range ? "inside" : "outside"} the range.
+      ${r.ai_miss_pct != null ? `<span class="muted small">AI missed by ${pct2(r.ai_miss_pct)}, formula by ${pct2(r.formula_miss_pct)}.</span>` : ""}</p>
+      ${f.learned_change ? `<p class="muted small">${esc(f.learned_change.text)}</p>` : ""}`
+      : `<p class="muted small">Graded at the day's final grade, against the official close.</p>`}`;
+}
+function renderForecastCard(h) {
+  const f = h.stats.forecast || {};
+  const blend = (h.model.forecast_blend || {}).ai ?? 0.6;
+  if (!f.count) {
+    $("forecastCard").innerHTML = `<div class="card-title">Close forecast accuracy</div>
+      <p class="muted small">The first full scan of each trading day predicts where SPY closes: direction, % change and a closing range. They're graded at the close and show up here. Blend now: ${Math.round(blend * 100)}% AI forecast, ${Math.round((1 - blend) * 100)}% from the day score.</p>`;
+    return;
+  }
+  const tile = (t, v, sub) => `<div><div class="muted small">${esc(t)}</div><div class="tile-score">${v}</div><div class="muted small">${sub}</div></div>`;
+  $("forecastCard").innerHTML = `<div class="card-title">Close forecast accuracy <span class="muted small">(${f.count} day${f.count === 1 ? "" : "s"})</span></div>
+    <div class="forecast-tiles">
+      ${tile("Direction right", pct(f.hit_rate), `last 20: ${pct(f.last20_hit_rate)} · "always up" would get ${pct(f.always_up_rate)}`)}
+      ${tile("Average miss", `${fmt(f.avg_miss_pct, 2)}%`, `${fmt(f.avg_miss_em, 2)} expected moves · bias ${pct2(f.bias_pct)}`)}
+      ${tile("Closed inside the range", pct(f.in_range_rate), "the forecast's likely closing range")}
+      ${tile("Average miss: AI vs formula", f.ai_avg_miss_pct != null ? `<span class="tile-pair">AI ${fmt(f.ai_avg_miss_pct, 2)}% · formula ${fmt(f.formula_avg_miss_pct, 2)}%</span>` : "–", `blend now ${Math.round(blend * 100)}% AI – it moves toward whichever is closer`)}
+    </div>`;
+}
+
 function renderHistoryTab(h) {
   renderLiveGrade(h);
+  renderForecastCard(h);
   const st = h.stats, graded = h.predictions.filter((p) => p.outcome);
   $("histNote").textContent = h.demo
     ? "DEMO: a year (250 days) of simulated scans. The simulated market secretly reacts 1.7× harder to bearish geopolitical news, 1.4× harder to bullish earnings, half as much to bullish sentiment, 1.6× harder to momentum and only 0.4× to VIX readings. The weights move toward those values gradually; daily moves are noisy, so the other weights wander a little too, and rarer kinds of news take months to show up."
-    : "The first full scan of each trading day is saved as that day's prediction, graded after the close against what SPY actually did, and used to adjust the weights. Until then, the yellow \"so far\" numbers show what it would get if SPY closed at the latest price. Scan before the open for the cleanest grading.";
+    : "The first full scan of each trading day is saved as that day's prediction: a forecast of where SPY closes (direction, % change, closing price and range) plus the learned day score. Both are graded after the close against what SPY actually did, and used to adjust the weights. Until then, the yellow \"so far\" numbers show what it would get if SPY closed at the latest price. Scan before the open for the cleanest grading.";
   $("learnReset").disabled = h.demo;
 
   const improving = st.first_half && st.second_half
     ? `${pct(st.first_half.hit_rate)} → ${pct(st.second_half.hit_rate)}` : "needs 10+ days";
   const tiles = [
     ["Days graded", st.all.count, st.pending ? `${st.pending} waiting for the close` : "none pending"],
-    ["Direction accuracy", pct(st.all.hit_rate), `${st.all.direction_hits}/${st.all.count} calls right`],
+    ["Day score direction", pct(st.all.hit_rate), `${st.all.direction_hits}/${st.all.count} calls right`],
     ["Last 20 days", pct(st.last20.hit_rate), st.last20.count ? `avg error ${fmt(st.last20.mean_abs_error, 0)} pts` : "—"],
     ["Average error", st.all.mean_abs_error == null ? "–" : `${fmt(st.all.mean_abs_error, 0)} pts`, "predicted vs actual, -100..100 scale"],
     ["Getting better?", improving, "accuracy, first half → second half"],
@@ -1142,7 +1203,7 @@ function renderHistoryTab(h) {
         : ` – not saved for this day${p.tech_frames_missing?.[s] ? `: ${p.tech_frames_missing[s]}` : ""}`}`;
     return `<span title="${esc(tip)}">${sc == null ? "<span class='muted'>–</span>" : `<span class="${tone(sc)}-text">${signed(sc)}</span>${mark}${late ? "<sup class='muted'>*</sup>" : ""}`}</span>`;
   }).join("")}</td>`;
-  $("predTable").innerHTML = `<tr><th>Day</th><th>Prediction</th><th title="Technical score on the 1 Day, 1 Week and 120 Sessions charts at scan time">Chart scores 1D · 1W · 120</th><th>SPY move</th><th>Actual</th><th>Error</th><th>Call</th></tr>` +
+  $("predTable").innerHTML = `<tr><th>Day</th><th title="The day's forecast of SPY's close, made by the first full scan: % change from the previous close and the closing price. ✓/✗ = direction right or wrong at the close">Close forecast</th><th title="The learned day score (-100..100) that is graded and learned from">Day score</th><th title="Technical score on the 1 Day, 1 Week and 120 Sessions charts at scan time">Chart scores 1D · 1W · 120</th><th>SPY move</th><th>Actual</th><th>Error</th><th>Call</th></tr>` +
     (h.predictions.slice().reverse().slice(0, state.showAllPreds ? undefined : 60).map((p) => {
       predRegistry.set(p.target_date, p);
       const o = p.outcome;
@@ -1150,6 +1211,7 @@ function renderHistoryTab(h) {
       if (!o && v) {  // waiting for the close: show where it stands right now, marked as not final
         return `<tr class="clickable pending-row" data-pred="${esc(p.target_date)}" tabindex="0" role="button">
         <td>${esc(shortDate(p.target_date))} <span class="live-tag">so far</span></td>
+        ${fcCell(p)}
         <td><strong class="${tone(p.overall)}-text">${signed(p.overall)}</strong> <span class="muted small">${esc(p.label)}</span></td>
         ${tfCell(p)}
         <td>${pctMove(v.return_pct)} <span class="muted small">${esc(previewSource(v))}</span></td>
@@ -1162,15 +1224,16 @@ function renderHistoryTab(h) {
         + (o?.surprise ? ` <span class="time-tag surprise-tag" title="Big news after the scan explains ${signed(o.surprise.explained)} of the move – the learning didn't blame the morning inputs for it">surprise day</span>` : "");
       return `<tr class="clickable" data-pred="${esc(p.target_date)}" tabindex="0" role="button">
         <td>${esc(shortDate(p.target_date))}${late}</td>
+        ${fcCell(p)}
         <td><strong class="${tone(p.overall)}-text">${signed(p.overall)}</strong> <span class="muted small">${esc(p.label)}</span></td>
         ${tfCell(p)}
         <td>${o ? `${pctMove(o.return_pct)}${o.horizon === "0dte" ? ` <span class="muted small">open→close</span>` : o.days > 1 ? ` <span class="muted small">5 days</span>` : ""}` : `<span class='muted'>${horizonDays(p) > 1 ? "waiting for 5 days" : "waiting for close"}</span>`}</td>
         <td>${o ? `<strong class="${tone(o.actual_score)}-text">${signed(o.actual_score)}</strong> <span class="muted small">${esc(o.actual_label)}</span>` : ""}</td>
         <td>${o ? signed(o.error) : ""}</td>
         <td>${o ? `<span class="hit ${o.direction_hit ? "yes" : "no"}">${o.direction_hit ? "✓ right" : "✗ wrong"}</span>` : ""}</td></tr>`;
-    }).join("") || `<tr><td colspan="7" class="muted">No predictions yet – run a full scan during pre-market or the trading session.</td></tr>`)
+    }).join("") || `<tr><td colspan="8" class="muted">No predictions yet – run a full scan during pre-market or the trading session.</td></tr>`)
     + (h.predictions.length > 60 && !state.showAllPreds
-      ? `<tr><td colspan="7"><button class="btn" id="showAllPreds">Show all ${h.predictions.length} days</button></td></tr>` : "");
+      ? `<tr><td colspan="8"><button class="btn" id="showAllPreds">Show all ${h.predictions.length} days</button></td></tr>` : "");
   if ($("showAllPreds")) $("showAllPreds").onclick = () => { state.showAllPreds = true; renderHistoryTab(state.hist); };
 }
 
@@ -1283,12 +1346,13 @@ function openPrediction(p, anchor) {
   const o = p.outcome;
   $("modalBody").innerHTML = `
     <div class="meta"><span>Prediction for ${esc(new Date(p.target_date + "T12:00:00").toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric", year: "numeric" }))}</span></div>
-    <h3 id="modalTitle">Predicted <span class="${tone(p.overall)}-text">${signed(p.overall)} ${esc(p.label)}</span></h3>
+    <h3 id="modalTitle">Day score <span class="${tone(p.overall)}-text">${signed(p.overall)} ${esc(p.label)}</span></h3>
     <div class="numbers">News ${signed(p.news_score)} · SPY technicals ${signed(p.tech_mix_score ?? p.tech_score)}${p.expected_move_pct ? ` · expected move ±${fmt(p.expected_move_pct, 2)}%` : ""}</div>
     ${p.chart_mix ? `<div class="muted small">Technicals = learned chart mix: ${esc(["1d", "5d", "120"].filter((s) => p.chart_mix[s] != null)
       .map((s) => `${FRAME_INFO[s].name} ${signed(s === "120" ? p.tech_score : p.tech_frames?.[s]?.score)} × ${Math.round(p.chart_mix[s] * 100)}%`).join(" · "))}</div>` : ""}
     ${p.horizon && !(!o && p.preview) ? `<div class="muted small">Graded as ${esc(horizonText(p))}.</div>` : ""}
     <div class="muted small">${timingHtml(p)}</div>
+    ${forecastHtml(p)}
     <h4>${o || !p.preview ? "What actually happened" : "So far"}</h4>
     ${o ? `<p>${o.horizon === "0dte" ? `SPY went from the ${fmt(o.prev_close, 2)} open to a ${fmt(o.close, 2)} close`
       : o.days > 1 ? `Over the 5 trading days to ${esc(shortDate(o.end_date))} SPY went from ${fmt(o.prev_close, 2)} to ${fmt(o.close, 2)}`
@@ -1407,6 +1471,7 @@ function renderScan(s) {
       ? `dashboard and scores are updated. Score History keeps today's first scan (${fmtTime(s.history_kept_from)})`
         + (s.filled?.length ? ` and added the ${s.filled.map((x) => FRAME_INFO[x].name).join(" and ")} score it was missing` : "")
       : "dashboard, scores and history are updated")
+      + (s.forecast ? ` · Today's close forecast: ${ARROW[s.forecast.direction]} ${pct2(s.forecast.change_pct)} → ${fmt(s.forecast.close, 2)}` : "")
       + ((n) => n ? ` · ${n} event result${n === 1 ? "" : "s"} added to the calendar` : "")((s.results_found?.earnings || 0) + (s.results_found?.releases || 0))
       + timingText(s.timing);
   } else if (s.status === "failed") {

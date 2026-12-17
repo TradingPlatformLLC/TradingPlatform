@@ -17,7 +17,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.responses import HTMLResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import calendar_service, chat, event_results, volatility, learning, market_data, news_watch, scoring, storage, user_settings
+from . import calendar_service, chat, event_results, forecast, volatility, learning, market_data, news_watch, scoring, storage, user_settings
 from .config import FRONTEND_DIR, settings
 from .demo_data import sample_brief, sample_news_watch
 from .market_calendar import is_trading_day
@@ -199,15 +199,19 @@ def current_model() -> dict:
 def saved_prediction_summary() -> dict | None:
     """What Score History holds for the day being predicted, so the page can show it next to the
     live scores (which quick updates keep changing)."""
-    if settings.demo_mode:
-        return None
+    if settings.demo_mode:  # a sample saved forecast, so the dashboard shows one
+        p = learning._demo_today(learning.default_model())
+        return {"target_date": p["target_date"], "scanned_at": p["scanned_at"], "overall": p["overall"],
+                "tech_score": p["tech_score"], "news_score": p["news_score"], "frames": {}, "first_of_day": True,
+                "graded": False, "forecast": p["forecast"]}
     p = learning.saved_prediction()
     if not p:
         return None
     return {"target_date": p["target_date"], "scanned_at": p["scanned_at"], "overall": p["overall"],
             "tech_score": p["tech_score"], "news_score": p["news_score"],
             "frames": {span: f["score"] for span, f in (p.get("tech_frames") or {}).items()},
-            "first_of_day": learning.made_on_target_day(p), "graded": bool(p.get("outcome"))}
+            "first_of_day": learning.made_on_target_day(p), "graded": bool(p.get("outcome")),
+            "forecast": p.get("forecast")}
 
 
 def build_dashboard() -> dict:
@@ -294,12 +298,22 @@ def build_dashboard() -> dict:
 
 # ---------------------------------------------------------------- scan job
 
-def save_scan_results(brief: dict, tech: dict) -> dict:
-    """Save the brief and, if it's the first full scan of the trading day, its prediction."""
+def save_scan_results(brief: dict, tech: dict, day_forecast: dict | None = None) -> dict:
+    """Save the brief and, if it's the first full scan of the trading day, its prediction and forecast."""
     storage.save("brief_latest", brief)
     storage.save(f"brief_{today_et().isoformat()}", brief)
     grade_predictions()
-    return learning.record_prediction(brief, tech, learning.load_model())
+    return learning.record_prediction(brief, tech, learning.load_model(), forecast=day_forecast)
+
+
+async def make_day_forecast(brief: dict, tech: dict) -> dict | None:
+    """The first full scan of a trading day predicts today's close (see forecast.py). Later scans don't:
+    the day keeps the forecast made first, like its prediction."""
+    if not await asyncio.to_thread(learning.needs_forecast):
+        return None
+    model = learning.load_model()
+    return await forecast.make(brief, tech, technical_summary(tech, model), calendar_service.events_on(today_et()),
+                               model, learning.load_preds())
 
 
 _scan_task: dict = {"task": None}  # the running scan, so "Stop scan" can cancel it
@@ -312,7 +326,7 @@ async def run_scan_job(trigger: str = "manual") -> None:
         return
     scan_state.update(running=True, status="running", step=0, total=0, message="Starting scan", error=None,
                       trigger=trigger, history_kept_from=None, timing=None, filled=[], not_saved=None, results_found=None,
-                      saving=False, started_at=datetime.now(ET).isoformat(), finished_at=None)
+                      forecast=None, saving=False, started_at=datetime.now(ET).isoformat(), finished_at=None)
     task = asyncio.create_task(_scan_work(trigger))
     _scan_task["task"] = task
     try:
@@ -393,8 +407,15 @@ async def _scan_work(trigger: str) -> None:
             except Exception:
                 pass
             scan_state["timing"] = brief.get("timing")
+            scan_state["message"] = "Forecasting today's close"
+            try:
+                day_forecast = await make_day_forecast(brief, tech)
+            except Exception:
+                log.exception("the day's forecast failed")
+                day_forecast = None
+            scan_state["forecast"] = day_forecast
             scan_state.update(message="Saving results and updating score history", saving=True)  # too late to stop
-            rec = await asyncio.shield(asyncio.to_thread(save_scan_results, brief, tech))
+            rec = await asyncio.shield(asyncio.to_thread(save_scan_results, brief, tech, day_forecast))
             if rec and rec.get("saved") is False:
                 scan_state["not_saved"] = rec.get("reason")  # evening, weekend or holiday: no prediction
             if rec and rec.get("kept"):

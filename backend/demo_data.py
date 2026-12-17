@@ -111,6 +111,7 @@ def demo_learning_history(days: int = 250, seed: int = 3):
     rng = np.random.default_rng(seed)
     trng = np.random.default_rng(seed + 1000)  # scan timing and later news (kept apart so the market is unchanged)
     srng = np.random.default_rng(seed + 2000)  # surprise days (big news after the scan)
+    frng = np.random.default_rng(seed + 3000)  # the simulated AI close forecast
     model = learning.default_model()
     model["log"] = []
     preds, price = [], 480.0
@@ -198,6 +199,21 @@ def demo_learning_history(days: int = 250, seed: int = 3):
             if explained:
                 rec["outcome"]["surprise"] = {"score": rec["surprise"]["score"], "explained": explained,
                                               "learned_on": round(target - explained, 1)}
+        # The day's close forecast: the formula reads the learned score; the simulated AI forecast sees part
+        # of what actually drives the day (news, the 1-day chart's read of the session) plus its own noise.
+        from . import forecast as fc_mod
+
+        fc_ai = float(np.clip(0.55 * true_score / learning.POINTS_PER_EXPECTED_MOVE * em + frng.normal(0, 0.45 * em),
+                              -3 * em, 3 * em))
+        ai = {"direction": fc_mod.direction_of(fc_ai, em), "change_pct": round(fc_ai, 2), "close_low": None,
+              "close_high": None, "prob_up": int(np.clip(50 + fc_ai / em * 18, 5, 95)),
+              "confidence": "medium", "drivers": ["Simulated drivers (demo)"], "risks": ["Simulated risk (demo)"],
+              "reasoning": "Demo forecast."}
+        fc = fc_mod.combine(ai, fc_mod.formula_pct(overall, em), round(prev, 2), em, model)
+        fc.update(made_at=rec["scanned_at"], spy_at_forecast=round(at_scan, 2), day_score=overall, ai_ok=True)
+        fc["result"] = fc_mod.grade(fc, price, prev)
+        fc["learned_change"] = fc_mod.learn(fc, model)
+        rec["forecast"] = fc
         rec["adjustments"] = learning.learn(rec, model)
         preds.append(rec)
 

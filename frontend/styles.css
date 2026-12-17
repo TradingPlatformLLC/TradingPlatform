@@ -430,3 +430,11 @@ table.kv td:last-child { text-align: right; }
 
 .btn.primary.stop-btn { background: #b8392f; border-color: #b8392f; }
 .btn.primary.stop-btn:hover { background: #cf4337; }
+
+.forecast-card { margin-bottom: 14px; }
+.forecast-tiles { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; }
+@media (max-width: 800px) { .forecast-tiles { grid-template-columns: repeat(2, 1fr); } }
+
+.today-forecast { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--border); }
+.today-forecast .card-title { margin-bottom: 4px; }
+.tile-pair { font-size: 20px; line-height: 1.4; display: inline-block; }

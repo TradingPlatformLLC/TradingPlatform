@@ -151,6 +151,25 @@ A local model can't browse the web, so the app gathers the headlines itself (up 
    learns its own mix from the predictions graded its way. Score History's learned-weights card
    shows all three mixes and marks the one in use.
 
+**The day's close forecast (the real prediction):** the first full scan of each trading day also
+predicts where SPY **closes that day**: direction (up, down, or flat = under half an expected move),
+the % change from yesterday's close, the closing price, a likely closing range, the chance of
+closing up, the main drivers and what would make it wrong. It blends two forecasts:
+- **AI forecast:** one AI call that reads everything – every news category with its reasoning, the
+  1 Day, 1 Week and 120 Sessions charts, the learned day score, SPY's move so far (overnight and
+  pre-market), the volatility regime and the options market's expected move, today's events and any
+  results already out, which inputs have proven predictive, and its own track record (e.g. "your
+  forecasts have been too bullish by 0.2%").
+- **Formula forecast:** the learned day score turned into a move on the grading scale (40 points =
+  one VIX-expected daily move).
+
+The blend starts at 60% AI and is learned: after each graded day it moves toward whichever forecast
+was closer. The dashboard shows today's saved forecast under the day score; Score History adds a
+**Close forecast** column (✓/✗ at the close), a **Close forecast accuracy** card (direction right
+compared with "always up", average miss in % and in expected moves, how often the close landed in the
+range, AI against formula) and the full forecast in each day's pop-up. Later scans that day don't
+change it. The day score is still saved, graded and learned from as before.
+
 **Prediction or reaction?** Each prediction records when it was made: **before the open** (a true
 forecast) or **after the open** (tagged "after open" in the table). Whatever SPY had already moved by
 the time of the scan (the overnight gap seen in the pre-market price, or the morning for a late

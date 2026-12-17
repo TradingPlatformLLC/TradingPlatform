@@ -281,12 +281,24 @@ def drop_stand_ins(preds: list[dict]) -> list[dict]:
 
 
 @_one_at_a_time
-def record_prediction(brief: dict, tech: dict, model: dict, now: datetime | None = None) -> dict:
+def needs_forecast(now: datetime | None = None) -> bool:
+    """Would a full scan now save a new prediction (so it should make the day's forecast)?"""
+    now = now or datetime.now(ET)
+    if prediction_blocked(now):
+        return False
+    today = now.astimezone(ET).date().isoformat()
+    return not any(p["target_date"] == today for p in load_preds())
+
+
+def record_prediction(brief: dict, tech: dict, model: dict, now: datetime | None = None,
+                      forecast: dict | None = None) -> dict:
     now = now or datetime.now(ET)
     blocked = prediction_blocked(now)
     if blocked:
         return {"saved": False, "reason": blocked}
     rec = make_prediction(brief, tech, model, now)
+    if forecast:
+        rec["forecast"] = forecast
     if rec["target_date"] != now.astimezone(ET).date().isoformat():
         return {"saved": False, "reason": "the scan's date doesn't match the day it would predict"}
     preds = drop_stand_ins(load_preds())
@@ -783,6 +795,26 @@ def _waiting_for_surprise(rec: dict, now: datetime) -> bool:
     return needs_surprise_check(rec) and now < grade_time(date.fromisoformat(rec["target_date"])) + SURPRISE_GRACE
 
 
+def grade_forecasts(preds: list[dict], spy: pd.DataFrame, now: datetime, model: dict) -> int:
+    """Grade each finished day's close forecast against the real close, and learn the AI/formula blend."""
+    from . import forecast as fc_mod
+
+    n = 0
+    for p in sorted(preds, key=lambda x: x["target_date"]):
+        fc = p.get("forecast")
+        if not fc or fc.get("result") or not _day_complete(p["target_date"], now):
+            continue
+        day = pd.Timestamp(p["target_date"])
+        if day not in spy.index:
+            continue
+        i = spy.index.get_loc(day)
+        prev = float(spy["Close"].iloc[i - 1]) if i > 0 else None
+        fc["result"] = fc_mod.grade(fc, float(spy["Close"].iloc[i]), prev)
+        fc["learned_change"] = fc_mod.learn(fc, model)
+        n += 1
+    return n
+
+
 @_one_at_a_time
 def update(spy: pd.DataFrame, data_is_real: bool, now: datetime | None = None) -> int:
     """Grade every finished prediction and learn from each new one, oldest first. Returns how many."""
@@ -798,11 +830,14 @@ def update(spy: pd.DataFrame, data_is_real: bool, now: datetime | None = None) -
             charts_changed |= grade_charts(p, spy, now)
     pending = [p for p in preds if not p["outcome"] and _day_complete(p["target_date"], now)
                and not _waiting_for_surprise(p, now)]
+    model = load_model()
+    forecasts = grade_forecasts(preds, spy, now, model)  # the day's close forecast, graded at that day's close
+    if forecasts:
+        storage.save(MODEL_KEY, model)
     if not pending:
-        if charts_changed:
+        if charts_changed or forecasts:
             save_preds(preds)
         return 0
-    model = load_model()
     n = 0
     for rec in sorted(pending, key=lambda p: p["target_date"]):
         outcome = grade(rec, spy, now)
@@ -835,10 +870,15 @@ def rebuild_model(preds: list[dict]) -> dict:
     if old.get("reset_at"):
         model["reset_at"] = model["created_at"] = old["reset_at"]
     since = (old.get("reset_at") or "")[:10]
+    from . import forecast as fc_mod
+
     for rec in sorted((p for p in preds if p.get("outcome") and p.get("learned")), key=lambda p: p["target_date"]):
         if since and rec["target_date"] <= since:
             continue
         learn(rec, model)
+    for rec in sorted((p for p in preds if (p.get("forecast") or {}).get("result")), key=lambda p: p["target_date"]):
+        if not (since and rec["target_date"] <= since):
+            fc_mod.learn(rec["forecast"], model)
     return model
 
 
@@ -1018,6 +1058,28 @@ def surprise_stats(graded: list[dict]) -> dict:
             "dates": [p["target_date"] for p in days]}
 
 
+def forecast_stats(preds: list[dict]) -> dict:
+    """How good the close forecasts have been: direction, size of the miss, closes inside the range,
+    and the AI's forecast against the score-based formula."""
+    rows = [p["forecast"] for p in preds if (p.get("forecast") or {}).get("result")]
+    if not rows:
+        return {"count": 0}
+    n = len(rows)
+    r = [f["result"] for f in rows]
+    avg = lambda xs: round(sum(xs) / len(xs), 2) if xs else None  # noqa: E731
+    ai = [f for f in rows if f["result"].get("ai_miss_pct") is not None]
+    last = rows[-20:]
+    return {"count": n, "hit_rate": round(sum(x["direction_hit"] for x in r) / n * 100, 1),
+            "last20_hit_rate": round(sum(f["result"]["direction_hit"] for f in last) / len(last) * 100, 1),
+            "avg_miss_pct": avg([abs(x["miss_pct"]) for x in r]), "avg_miss_em": avg([x["miss_em"] for x in r]),
+            "bias_pct": avg([x["miss_pct"] for x in r]),
+            "in_range_rate": round(sum(x["in_range"] for x in r) / n * 100, 1),
+            "ai_avg_miss_pct": avg([abs(f["result"]["ai_miss_pct"]) for f in ai]),
+            "formula_avg_miss_pct": avg([abs(x["formula_miss_pct"]) for x in r]),
+            "ai_hit_rate": round(sum(f["result"]["ai_direction_hit"] for f in ai) / len(ai) * 100, 1) if ai else None,
+            "always_up_rate": round(sum(1 for x in r if x["actual_pct"] > 0) / n * 100, 1)}
+
+
 def stats(preds: list[dict]) -> dict:
     graded = [p for p in preds if p.get("outcome")]
 
@@ -1033,6 +1095,7 @@ def stats(preds: list[dict]) -> dict:
            "pending": len(preds) - len(graded), "total": len(preds), "charts": chart_stats(preds),
            "inputs": input_stats(graded),
            "surprise": surprise_stats(graded),
+           "forecast": forecast_stats(preds),
            "timing": {"pre_open": summarize([p for p in graded if scan_timing(p)["kind"] == "pre-open"]),
                       "after_open": summarize([p for p in graded if scan_timing(p)["kind"] == "after-open"])}}
     if len(graded) >= 10:  # is the model improving? compare first and second half
@@ -1059,7 +1122,16 @@ def _demo_today(model: dict) -> dict:
     tech = analyze(demo_series(settings.ticker), vix).to_dict()
     tech["frames"] = {span: frame_technicals(settings.ticker, span, vix) for span in ("1d", "5d")}
     now = datetime.now(ET).replace(hour=8, minute=45, second=0, microsecond=0)
-    return make_prediction(sample_brief(), tech, model, now)
+    rec = make_prediction(sample_brief(), tech, model, now)
+    from . import forecast as fc_mod
+
+    em = fc_mod.expected_move_pct(tech)
+    ai = {"direction": "up", "change_pct": round(0.4 * em, 2), "close_low": None, "close_high": None, "prob_up": 58,
+          "confidence": "medium", "drivers": ["Mega-cap earnings beat lifts futures (sample)", "1 Day chart above VWAP (sample)"],
+          "risks": ["Oil spike on shipping disruptions (sample)"], "reasoning": "Sample forecast for demo mode."}
+    rec["forecast"] = {**fc_mod.combine(ai, fc_mod.formula_pct(rec["overall"], em), fc_mod.prev_close(tech), em, model),
+                       "made_at": now.isoformat(), "spy_at_forecast": tech["price"], "day_score": rec["overall"], "ai_ok": True}
+    return rec
 
 
 def history_payload() -> dict:
