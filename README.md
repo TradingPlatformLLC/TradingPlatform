@@ -277,9 +277,12 @@ When a scan finishes, the bar under the header shows where the time went
   (news download, AI scoring, AI summary, model loading) and the AI's writing speed. On a recent
   12 GB card a 9B model writes roughly 40+ tokens (word pieces) a second; far below that usually means part of the model
   is running on the CPU (check `ollama ps`). If you have spare GPU memory, raise `OLLAMA_CONCURRENCY`.
-- **No stuck scans:** each model call may write at most `OLLAMA_MAX_TOKENS` tokens (thinking
-  included) and take at most `OLLAMA_TIMEOUT` seconds. A call that hits either limit is retried
-  with thinking off, so a model that keeps reasoning can't stall the scan. When a scan ends, the bar
+- **No stuck scans, no wasted thinking:** every AI call uses the same 16,384-token context (or
+  `OLLAMA_NUM_CTX` if larger), so the model never reloads between a scan and Ask AI, and gets all
+  the room left after its prompt for thinking and the answer. A scan call still thinking past
+  `OLLAMA_THINK_BUDGET` tokens (default 3,000) is stopped and answers at once from its own reasoning
+  so far, with thinking off. A call that takes longer than `OLLAMA_TIMEOUT` seconds is retried with
+  thinking off, so a model that keeps reasoning can't stall the scan. When a scan ends, the bar
   under the header turns green ("Scan finished") or red ("Scan failed").
 - **Try it without Ollama:** set `DEMO_MODE=1` in `.env` to explore the UI with sample data.
 - **Settings (gear icon, top right):**

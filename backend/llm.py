@@ -6,6 +6,7 @@ import asyncio
 import json
 import logging
 import time
+from types import SimpleNamespace
 from typing import TypeVar
 
 from pydantic import BaseModel, ValidationError
@@ -58,11 +59,27 @@ def _record(resp, seconds: float) -> None:
     stats["load_seconds"] += (getattr(resp, "load_duration", None) or 0) / 1e9
 
 
+MIN_CTX = 16384  # one context size for every call (scan, chat): no model reloads, and room to think
+
+
+def context_size() -> int:
+    """The context window used for every call. Ollama reloads the model whenever this changes, so the
+    scan, the final grade and Ask AI all use the same one."""
+    return max(settings.ollama_num_ctx, MIN_CTX)
+
+
+def answer_room(messages: list[dict]) -> int:
+    """Tokens left for thinking and the answer once the prompt is in (about 3.5 characters a token)."""
+    prompt = sum(len(m.get("content", "")) for m in messages) / 3.5
+    return max(1024, int(context_size() - prompt - 512))
+
+
 async def warm_up() -> None:
     """Load the model into memory (GPU) now, so the first real call doesn't wait for it.
     Runs while the news is still downloading; a failure here is harmless."""
     try:
-        await asyncio.wait_for(_client().generate(model=settings.ollama_model, prompt="", keep_alive="15m"),
+        await asyncio.wait_for(_client().generate(model=settings.ollama_model, prompt="", keep_alive="15m",
+                                                  options={"num_ctx": context_size()}),
                                timeout=settings.ollama_timeout)
     except Exception as exc:  # the real calls will report any problem
         log.info("model warm-up skipped: %s", exc)
@@ -77,19 +94,52 @@ def _think_value():
     return bool(user_settings.get()["ai_thinking"])
 
 
+async def _collect(stream, budget: int | None) -> SimpleNamespace:
+    """Read a streamed reply into one response. With `budget` (tokens), stop a model that is still
+    thinking past it without having started the answer (done_reason "overthought")."""
+    if not hasattr(stream, "__aiter__"):  # a plain (non-streamed) response
+        return stream
+    content, thinking, last, reason = [], [], None, None
+    it = stream.__aiter__()
+    async for part in it:
+        last = part
+        msg = part.message
+        if getattr(msg, "thinking", None):
+            thinking.append(msg.thinking)
+        if msg.content:
+            content.append(msg.content)
+        if budget and not content and sum(map(len, thinking)) / 3.5 > budget:
+            reason = "overthought"
+            close = getattr(it, "aclose", None)
+            if close:
+                try:
+                    await close()
+                except Exception:
+                    pass
+            break
+    resp = SimpleNamespace(message=SimpleNamespace(content="".join(content), thinking="".join(thinking)),
+                           done_reason=reason or getattr(last, "done_reason", None),
+                           eval_count=getattr(last, "eval_count", None), eval_duration=getattr(last, "eval_duration", None),
+                           load_duration=getattr(last, "load_duration", None))
+    return resp
+
+
 async def _chat(messages: list[dict], schema: dict, allow_think: bool = True):
     global _think_supported
     from ollama import ResponseError
 
-    kwargs = dict(model=settings.ollama_model, messages=messages, format=schema,
-                  options={"temperature": 0.2, "num_ctx": settings.ollama_num_ctx,
-                           "num_predict": settings.ollama_max_tokens},
+    kwargs = dict(model=settings.ollama_model, messages=messages, format=schema, stream=True,
+                  options={"temperature": 0.2, "num_ctx": context_size(), "num_predict": answer_room(messages)},
                   keep_alive="15m")
     think = _think_value() if allow_think else (False if _think_value() is not None else None)
+    budget = settings.ollama_think_budget if think is not False else None
 
     async def call(**extra):
         t0 = time.monotonic()
-        resp = await asyncio.wait_for(_client().chat(**kwargs, **extra), timeout=settings.ollama_timeout)
+
+        async def run():
+            return await _collect(await _client().chat(**kwargs, **extra), budget)
+        resp = await asyncio.wait_for(run(), timeout=settings.ollama_timeout)
         _record(resp, time.monotonic() - t0)
         return resp
 
@@ -104,13 +154,26 @@ async def _chat(messages: list[dict], schema: dict, allow_think: bool = True):
         return await call()
 
 
+def _with_notes(messages: list[dict], thinking: str) -> list[dict]:
+    """The same request, with the model's reasoning so far handed back so it can answer right away."""
+    notes = thinking.strip()[-8000:]
+    if not notes:
+        return messages
+    return messages[:-1] + [{**messages[-1], "content": messages[-1]["content"]
+                             + "\n\nYour reasoning so far (it is complete enough – use it and reply now with the "
+                               "JSON only):\n" + notes}]
+
+
 async def structured(system: str, prompt: str, model_cls: type[T], retries: int = 2) -> T:
     """Ask the local model for JSON matching `model_cls`, retrying if the output doesn't validate.
 
-    If a call runs out of time or tokens (usually a thinking model that keeps reasoning), the
-    remaining attempts run with thinking off so the scan always finishes.
+    Every call gets all the room the context has left after the prompt. A thinking model still
+    reasoning past OLLAMA_THINK_BUDGET is stopped and asked to answer at once with thinking off,
+    handed its reasoning so far, so nothing it worked out is wasted. A call that runs out of time
+    is retried with thinking off, so the scan always finishes.
     """
-    messages = [{"role": "system", "content": system}, {"role": "user", "content": prompt}]
+    base = [{"role": "system", "content": system}, {"role": "user", "content": prompt}]
+    messages = base
     last_err: Exception | None = None
     allow_think = True
     for _ in range(retries + 1):
@@ -122,15 +185,23 @@ async def structured(system: str, prompt: str, model_cls: type[T], retries: int 
             allow_think = False
             continue
         content = resp.message.content or ""
+        reason = getattr(resp, "done_reason", None)
+        if reason == "overthought":  # expected now and then: finish from its notes, nothing lost
+            log.info("model thought past %d tokens; answering from its reasoning with thinking off",
+                     settings.ollama_think_budget)
+            allow_think = False
+            messages = _with_notes(base, getattr(resp.message, "thinking", "") or "")
+            continue
         try:
             return model_cls.model_validate(json.loads(content))
         except (json.JSONDecodeError, ValidationError) as exc:
             last_err = exc
-            if getattr(resp, "done_reason", None) == "length":
-                log.warning("model ran out of tokens before answering; retrying with thinking off")
+            if reason == "length":
+                log.warning("model ran out of room before answering; retrying with thinking off")
                 allow_think = False
+                messages = _with_notes(base, getattr(resp.message, "thinking", "") or "")
                 continue  # a cut-off answer isn't worth showing back to the model
             log.warning("model output failed validation, retrying: %s", exc)
-            messages += [{"role": "assistant", "content": content},
-                         {"role": "user", "content": f"That JSON was invalid ({exc}). Reply again with valid JSON only."}]
+            messages = messages + [{"role": "assistant", "content": content},
+                                   {"role": "user", "content": f"That JSON was invalid ({exc}). Reply again with valid JSON only."}]
     raise RuntimeError(f"local model did not return valid JSON: {last_err}")

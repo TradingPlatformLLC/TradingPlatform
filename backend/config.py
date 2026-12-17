@@ -32,11 +32,13 @@ class Settings:
     # Thinking mode for models that support it (e.g. Qwen): "on" lets the model reason before it
     # scores (slower, more careful); "off" is faster; "auto" uses the model's own default.
     ollama_think: str = os.environ.get("OLLAMA_THINK", "on").strip().lower()
-    ollama_num_ctx: int = int(_float("OLLAMA_NUM_CTX", 8192))
+    ollama_num_ctx: int = int(_float("OLLAMA_NUM_CTX", 16384))
     ollama_concurrency: int = max(1, int(_float("OLLAMA_CONCURRENCY", 1)))
-    # Most tokens (thinking + answer) one model call may produce, and the most seconds it may take.
-    # Without a cap a thinking model can keep reasoning past its context window and never finish.
-    ollama_max_tokens: int = max(512, int(_float("OLLAMA_MAX_TOKENS", 6144)))
+    # Each call may write whatever room the context has left after its prompt (llm.answer_room), and
+    # may take at most ollama_timeout seconds.
+    # Thinking a scan's AI call may do before it must answer (tokens). Past it, the call is stopped and
+    # asked to answer straight away from its notes so far, so no thinking is wasted.
+    ollama_think_budget: int = max(500, int(_float("OLLAMA_THINK_BUDGET", 3000)))
     ollama_timeout: float = max(30.0, _float("OLLAMA_TIMEOUT", 300))
     demo_mode: bool = os.environ.get("DEMO_MODE", "0").strip().lower() in {"1", "true", "yes"}
     weight_news: float = _float("WEIGHT_NEWS", 0.55)
