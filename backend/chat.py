@@ -445,7 +445,9 @@ def build_messages(context: str, messages: list[dict]) -> list[dict]:
 def _answer_room(messages: list[dict]) -> int:
     """Tokens left for thinking and the answer once the prompt is in (about 3.5 characters a token)."""
     prompt = sum(len(m.get("content", "")) for m in messages) / 3.5
-    return max(CHAT_MIN_TOKENS, int(max(settings.ollama_num_ctx, CHAT_CTX) - prompt - 512))
+    from .llm import context_size
+
+    return max(CHAT_MIN_TOKENS, int(context_size() - prompt - 512))
 
 
 async def _stream_once(kwargs: dict, result: dict, think_budget: int | None = None) -> AsyncIterator[dict]:
@@ -502,7 +504,7 @@ async def stream_answer(messages: list[dict]) -> AsyncIterator[dict]:
 
     think = llm._think_value()
     base = dict(model=settings.ollama_model, stream=True, keep_alive="15m")
-    opts = lambda msgs: {"temperature": 0.3, "num_ctx": max(settings.ollama_num_ctx, CHAT_CTX),  # noqa: E731
+    opts = lambda msgs: {"temperature": 0.3, "num_ctx": llm.context_size(),  # noqa: E731
                          "num_predict": _answer_room(msgs)}
     try:
         kwargs = {**base, "messages": messages, "options": opts(messages)}

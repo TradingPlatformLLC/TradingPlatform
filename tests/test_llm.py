@@ -55,4 +55,60 @@ def test_answer_cut_off_by_token_cap_retries_without_thinking(monkeypatch):
     out, client = run(monkeypatch, behaviour)
     assert out.score == -3
     assert [c.get("think") for c in client.calls] == [True, False]
-    assert client.calls[0]["options"]["num_predict"] == llm.settings.ollama_max_tokens
+    assert client.calls[0]["options"]["num_predict"] == llm.answer_room(client.calls[0]["messages"])
+    assert client.calls[0]["options"]["num_ctx"] >= 16384
+
+
+class Stream:
+    def __init__(self, parts):
+        self.parts = list(parts)
+        self.closed = False
+
+    def __aiter__(self):
+        return self
+
+    async def __anext__(self):
+        if not self.parts:
+            raise StopAsyncIteration
+        return self.parts.pop(0)
+
+    async def aclose(self):
+        self.closed = True
+
+
+def chunk(content="", thinking="", done_reason=None):
+    return SimpleNamespace(message=SimpleNamespace(content=content, thinking=thinking), done_reason=done_reason,
+                           eval_count=10, eval_duration=1e9, load_duration=0)
+
+
+def test_long_thinking_is_stopped_and_answered_from_its_notes(monkeypatch):
+    streams = []
+
+    async def behaviour(kw):
+        if kw.get("think"):
+            st = Stream([chunk(thinking="Geopolitics looks calm; earnings strong. ")] * 2000)  # would go on and on
+            streams.append(st)
+            return st
+        return Stream([chunk('{"score": 12}', done_reason="stop")])
+
+    out, client = run(monkeypatch, behaviour, ollama_think_budget=1000)
+    assert out.score == 12
+    assert [c.get("think") for c in client.calls] == [True, False]
+    assert streams[0].closed and len(streams[0].parts) > 1500       # stopped early, not waited out
+    retry = client.calls[1]["messages"][-1]["content"]
+    assert retry.startswith("prompt") and "Your reasoning so far" in retry and "earnings strong" in retry
+
+
+def test_streamed_answer_is_joined(monkeypatch):
+    async def behaviour(kw):
+        return Stream([chunk(thinking="hmm"), chunk('{"sco'), chunk('re": 5}', done_reason="stop")])
+
+    out, client = run(monkeypatch, behaviour)
+    assert out.score == 5 and len(client.calls) == 1 and client.calls[0]["stream"] is True
+
+
+def test_one_context_size_everywhere_even_with_an_old_setting(monkeypatch):
+    monkeypatch.setattr(llm, "settings", dataclasses.replace(llm.settings, ollama_num_ctx=8192))
+    assert llm.context_size() == 16384
+    monkeypatch.setattr(llm, "settings", dataclasses.replace(llm.settings, ollama_num_ctx=32768))
+    assert llm.context_size() == 32768
