@@ -130,8 +130,11 @@ def build_prompt(brief: dict, tech: dict, technical_summary: str, events: list[d
 
     prev = prev_close(tech)
     em = expected_move_pct(tech)
-    cats = "\n".join(f"- {c['name']}: {c['score']:+.0f} (confidence {c['confidence']:.1f}). {c.get('headline', '')}. "
-                     f"{c.get('rationale', '')}" for c in brief["categories"])
+    cats = "\n".join(
+        f"- {c['name']}: quiet today (nothing scheduled, nothing new; not counted)" if c.get("quiet") else
+        f"- {c['name']}: {c['score']:+.0f} (confidence {c['confidence']:.1f})"
+        + (f" [scheduled release day: {', '.join(c['release_events'])}]" if c.get("mode") == "release" else "")
+        + f". {c.get('headline', '')}. {c.get('rationale', '')}" for c in brief["categories"])
     ev = "\n".join(f"- {e.get('time_et') or 'TBD'}: {e['title']} [{e.get('importance', '')}]"
                    + (f" – RESULT: {result_text(e['result'])}" if e.get("result")
                       else f" – forecast {e['forecast']}" if e.get("forecast") else "") for e in events) or "- none"

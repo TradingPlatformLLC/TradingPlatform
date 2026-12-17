@@ -21,7 +21,11 @@ def news_breakdown(category_scores: list[dict], multipliers: dict | None = None)
     score is scaled by its bullish (pos) or bearish (neg) multiplier before blending, so a
     category whose news has historically moved SPY harder than scored counts for more.
     Returns {"score", "adjusted": {key: score}, "shares": {key: share of the composite}}.
+
+    Quiet categories (nothing scheduled and nothing new today, see catalyst_schedule.py) are left
+    out, so a quiet inflation day doesn't water down a war breaking out.
     """
+    category_scores = [c for c in category_scores if not c.get("quiet")]
     if not category_scores:
         return {"score": 0.0, "adjusted": {}, "shares": {}}
     multipliers = multipliers or {}

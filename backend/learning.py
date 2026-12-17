@@ -365,7 +365,9 @@ def make_prediction(brief: dict, tech: dict, model: dict, now: datetime) -> dict
         "scanned_at": now.isoformat(),
         "categories": [{"key": c["key"], "score": c["score"], "confidence": c["confidence"],
                         "headline": c.get("headline", ""),
-                        "news_times": _news_times(c, target_day(now).isoformat())} for c in brief["categories"]],
+                        "news_times": _news_times(c, target_day(now).isoformat()),
+                        **({"mode": c["mode"]} if c.get("mode") else {}),  # release / off_day / quiet (catalyst_schedule.py)
+                        **({"quiet": True} if c.get("quiet") else {})} for c in brief["categories"]],
         "news_score": news,
         "tech_score": tech_score(comps, tech["score"], model),  # with learned weights, as used in the prediction
         "tech_raw": tech["score"],
@@ -976,9 +978,14 @@ def input_stats(preds: list[dict]) -> list[dict]:
             continue
         actual, ret = judged
         grades = component_grades(p)
+        modes = {f"cat:{c['key']}": c.get("mode") for c in p.get("categories", [])}
         for key, name, group, score in input_scores(p):
             r = rows.setdefault(key, {"key": key, "name": name, "group": group, "xs": [], "ys": [],
-                                      "sides": 0, "hits": 0, "bull": [], "bear": []})
+                                      "sides": 0, "hits": 0, "bull": [], "bear": [], "quiet": 0,
+                                      "rel_sides": 0, "rel_hits": 0})
+            if modes.get(key) == "quiet":  # skipped that day (nothing scheduled, nothing new): no call made
+                r["quiet"] += 1
+                continue
             r["xs"].append(score)
             r["ys"].append(actual)
             g = grades.get(key) or {}
@@ -986,6 +993,9 @@ def input_stats(preds: list[dict]) -> list[dict]:
                 r["sides"] += 1
                 r["hits"] += 1 if g.get("hit") else 0
                 (r["bull"] if score > 0 else r["bear"]).append(actual)
+                if modes.get(key) == "release":  # how it does on its scheduled release days
+                    r["rel_sides"] += 1
+                    r["rel_hits"] += 1 if g.get("hit") else 0
     out = []
     for r in rows.values():
         hit_rate = round(r["hits"] / r["sides"] * 100, 1) if r["sides"] else None
@@ -1001,7 +1011,9 @@ def input_stats(preds: list[dict]) -> list[dict]:
         avg = lambda v: round(sum(v) / len(v), 1) if v else None  # noqa: E731
         out.append({"key": r["key"], "name": r["name"], "group": r["group"], "days": len(r["xs"]),
                     "sides": r["sides"], "hits": r["hits"], "hit_rate": hit_rate, "corr": corr,
-                    "avg_when_bullish": avg(r["bull"]), "avg_when_bearish": avg(r["bear"]), "verdict": verdict})
+                    "avg_when_bullish": avg(r["bull"]), "avg_when_bearish": avg(r["bear"]), "verdict": verdict,
+                    "quiet_days": r["quiet"], "release_sides": r["rel_sides"], "release_hits": r["rel_hits"],
+                    "release_hit_rate": round(r["rel_hits"] / r["rel_sides"] * 100, 1) if r["rel_sides"] else None})
     order = {"total": 0, "news": 1, "chart": 2, "part": 3}
     return sorted(out, key=lambda x: order.get(x["group"], 9))
 

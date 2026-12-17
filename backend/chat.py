@@ -35,10 +35,21 @@ HOW_SCORES_WORK = f"""HOW THE APP'S NUMBERS ARE MADE (use this to explain; never
    last "full scan" (the "Run full scan" button). For each category you read the collected headlines and scored them with this
    rubric. The saved headline, rationale and key events below are your own reasoning from that scan.
 {SCORING_RUBRIC}
+   Scheduled releases: Inflation, Fed & rates, Economic data and Mega-cap earnings have release dates known
+   in advance (CPI, PPI, PCE, jobs, retail sales, FOMC decisions, mega-cap earnings). Each full scan first
+   refreshes the calendar, then: on a RELEASE DAY (a release today, or late yesterday like a 2 PM FOMC
+   decision or earnings after the close) the category is scored around it: before the release on what's
+   priced in (low confidence), after it on the surprise versus the forecast. On an OFF DAY only headlines
+   from the last 18 hours are read and only genuinely new, unexpected developments count; an off-day score
+   under 20 (or no fresh headlines at all, which skips the AI call) makes the category QUIET: shown as quiet,
+   left out of the news score and not learned from. If the calendar isn't current (e.g. this week's
+   releases couldn't be fetched) these categories are scored the usual way. Geopolitics, fiscal policy,
+   corporate news and sentiment have no schedule and are always scored.
 
 2. News score: each category score is first multiplied by its learned bullish (positive score) or bearish
    (negative score) multiplier. Then: 70% of the average weighted by (category base weight x confidence),
-   plus 30% of the single most extreme category, so one big shock isn't averaged away.
+   plus 30% of the single most extreme category, so one big shock isn't averaged away. Quiet categories
+   are left out.
 
 3. SPY technical score: NOT made by the AI. It is calculated by fixed code rules from daily SPY and VIX
    data. Five parts, each -100..+100: Trend 30%, Momentum 20%, Short-term 15%, Support/resistance 20%,
@@ -216,8 +227,12 @@ def _prediction_detail(p: dict, names: dict) -> list[str]:
     if p.get("tech_indicators"):
         out.append("Indicators then: " + ", ".join(f"{k} {v}" for k, v in p["tech_indicators"].items() if v is not None))
     for c in p.get("categories", []):
+        if c.get("quiet"):
+            out.append(f"- News {names.get(c['key'], c['key'])}: quiet (nothing scheduled, nothing new; not counted)")
+            continue
         out.append(f"- News {names.get(c['key'], c['key'])}: {_signed(c['score'])} (confidence "
-                   f"{c.get('confidence', 0):.1f}) – {c.get('headline', '')}")
+                   f"{c.get('confidence', 0):.1f}){' [release day]' if c.get('mode') == 'release' else ''}"
+                   f" – {c.get('headline', '')}")
     for a in p.get("adjustments") or []:
         out.append(f"- Learned afterwards: {a.get('text', '')}")
     return out
@@ -311,7 +326,8 @@ def snapshot(dash: dict, history: dict | None, page: str, asked: str = "", chart
         for c in brief.get("categories", []):
             line = (f"### {c['name']} [{c['key']}]: {_signed(c['score'])}, confidence {c.get('confidence', 0):.1f}"
                     + (f", from {c['headline_count']} headlines" if c.get("headline_count") is not None else "")
-                    + (f"; learned {_mult_text(model_cats[c['key']])}" if c["key"] in model_cats else ""))
+                    + (f"; learned {_mult_text(model_cats[c['key']])}" if c["key"] in model_cats else "")
+                    + _mode_text(c))
             out.append(line)
             out.append(f"Headline: {c.get('headline', '')}\nRationale: {c.get('rationale', '')}")
             if c.get("key_events"):
@@ -480,6 +496,19 @@ def build_messages(context: str, messages: list[dict]) -> list[dict]:
     while convo and convo[0]["role"] != "user":
         convo.pop(0)
     return [{"role": "system", "content": f"{SYSTEM}\n\n{HOW_SCORES_WORK}\n\n{context}"}] + convo
+
+
+def _mode_text(c: dict) -> str:
+    """How the full scan treated a category today (scheduled releases, see catalyst_schedule.py)."""
+    if c.get("quiet"):
+        return "; QUIET today (nothing scheduled, nothing new): not counted in the news score"
+    if c.get("mode") == "release":
+        return f"; scheduled release day: {', '.join(c.get('release_events') or [])}"
+    if c.get("mode") == "off_day":
+        return "; off day (no scheduled release): only new developments were scored"
+    if c.get("mode") == "normal":
+        return "; scored as usual because the calendar wasn't current"
+    return ""
 
 
 def _answer_room(messages: list[dict]) -> int:

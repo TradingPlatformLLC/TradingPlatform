@@ -438,3 +438,12 @@ table.kv td:last-child { text-align: right; }
 .today-forecast { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--border); }
 .today-forecast .card-title { margin-bottom: 4px; }
 .tile-pair { font-size: 20px; line-height: 1.4; display: inline-block; }
+
+/* scheduled-release modes of the news categories (catalyst_schedule.py) */
+.mode-tag.release { background: rgba(88, 166, 255, 0.15); color: var(--accent, #58a6ff); border-color: rgba(88, 166, 255, 0.4); }
+.mode-tag.quiet { opacity: .8; }
+.mode-tag.normal { color: var(--warn); border-color: rgba(251, 179, 21, .4); }
+.cat.is-quiet { opacity: .72; }
+.cat.is-quiet .div-bar .fill { display: none; }
+.cal-coverage { margin: 4px 0 8px; }
+.cal-coverage.stale { color: var(--warn); }

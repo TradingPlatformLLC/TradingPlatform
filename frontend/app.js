@@ -341,12 +341,12 @@ function renderCategories(cats) {
   if (!cats.length) { el.innerHTML = "<div class='muted'>No category scores yet.</div>"; return; }
   el.innerHTML = cats.map((c) => {
     const w = Math.abs(c.score) / 2;
-    return `<div class="card cat" tabindex="0">
-      <div class="cat-head"><span class="cat-name">${esc(c.name)}${newCount(c.key) ? `<span class="new-badge" title="New headlines since the last full scan">+${newCount(c.key)} new</span>` : ""}</span>
-        <span class="cat-score ${tone(c.score)}-text">${signed(c.score)}</span></div>
-      <div class="div-bar" title="${signed(c.score)} on a -100..+100 scale"><div class="mid"></div>
+    return `<div class="card cat ${c.quiet ? "is-quiet" : ""}" tabindex="0">
+      <div class="cat-head"><span class="cat-name">${esc(c.name)}${modeTag(c)}${newCount(c.key) ? `<span class="new-badge" title="New headlines since the last full scan">+${newCount(c.key)} new</span>` : ""}</span>
+        <span class="cat-score ${c.quiet ? "muted" : tone(c.score) + "-text"}">${c.quiet ? "–" : signed(c.score)}</span></div>
+      <div class="div-bar" title="${c.quiet ? "Quiet: not counted in the news score" : `${signed(c.score)} on a -100..+100 scale`}"><div class="mid"></div>
         <div class="fill ${c.score >= 0 ? "pos" : "neg"}" style="width:${w}%"></div></div>
-      <div class="cat-meta"><span>${labelFor(c.score)}</span><span>Confidence ${Math.round(c.confidence * 100)}%</span></div>
+      <div class="cat-meta"><span>${c.quiet ? "Quiet – not counted" : labelFor(c.score)}</span><span>${c.quiet ? "" : `Confidence ${Math.round(c.confidence * 100)}%`}</span></div>
       <div class="cat-headline">${esc(briefText(c.headline))}</div></div>`;
   }).join("");
   el.querySelectorAll(".cat").forEach((card, i) => {
@@ -358,11 +358,32 @@ function renderCategories(cats) {
   });
 }
 
+// How the full scan treated a category with scheduled releases (catalyst_schedule.py).
+const MODE_TAGS = {
+  release: ["Release day", "A scheduled release in this category today (or late yesterday): scored against its forecast"],
+  off_day: ["Off day", "No scheduled release today: only genuinely new developments were scored"],
+  quiet: ["Quiet", "No scheduled release and nothing new: left out of the news score"],
+  normal: ["Calendar not current", "The calendar couldn't confirm today's releases, so this category was scored as usual"],
+};
+function modeTag(c) {
+  const t = MODE_TAGS[c.mode];
+  return t ? `<span class="time-tag mode-tag ${esc(c.mode)}" title="${esc(t[1])}">${esc(t[0])}</span>` : "";
+}
+function modeHtml(c) {
+  const t = MODE_TAGS[c.mode];
+  if (!t) return "";
+  const bits = [c.mode === "release" && c.release_events?.length ? `Scheduled: ${c.release_events.join(", ")}.` : "",
+    c.mode !== "release" && c.next_release ? `Next scheduled: ${c.next_release}.` : "",
+    c.schedule_note || "", c.model_score != null ? `The AI scored it ${signed(c.model_score)}, under the off-day bar of ±20.` : ""].filter(Boolean);
+  return `<p class="small">${modeTag(c)} ${esc(t[1])}. ${esc(bits.join(" "))}</p>`;
+}
+
 function openCategory(c, anchor) {
   const srcs = (c.sources || []).map((s) => `<a href="${esc(s.url)}" target="_blank" rel="noopener noreferrer">${esc(s.title)}</a>`).join("");
   $("modalBody").innerHTML = `
-    <div class="meta"><span>${esc(labelFor(c.score))}</span><span>· Confidence ${Math.round(c.confidence * 100)}%</span></div>
-    <h3 id="modalTitle">${esc(c.name)} <span class="${tone(c.score)}-text">${signed(c.score)}</span></h3>
+    <div class="meta"><span>${esc(c.quiet ? "Quiet – not counted" : labelFor(c.score))}</span>${c.quiet ? "" : `<span>· Confidence ${Math.round(c.confidence * 100)}%</span>`}</div>
+    <h3 id="modalTitle">${esc(c.name)} <span class="${c.quiet ? "muted" : tone(c.score) + "-text"}">${c.quiet ? "quiet" : signed(c.score)}</span></h3>
+    ${modeHtml(c)}
     <div class="numbers">${esc(briefText(c.headline))}</div>
     <h4>Why this score</h4>
     <p>${esc(briefText(c.rationale))}</p>
@@ -370,7 +391,9 @@ function openCategory(c, anchor) {
     <h4>Sources</h4>
     ${srcs ? `<div class="links">${srcs}</div>` : `<p class="muted small">No source links for this category${state.dash?.brief?.demo ? " in demo data" : ""}.</p>`}
     ${newHeadlinesHtml(c.key)}
-    <div class="bubble-ask"><button type="button" class="ask-btn" data-ask="${esc(`Why did you score ${c.name} ${signed(c.score)}?`)}">Ask AI why it scored ${signed(c.score)}</button></div>`;
+    <div class="bubble-ask">${c.quiet
+      ? `<button type="button" class="ask-btn" data-ask="${esc(`Why is ${c.name} quiet today, and when is its next scheduled release?`)}">Ask AI why it's quiet</button>`
+      : `<button type="button" class="ask-btn" data-ask="${esc(`Why did you score ${c.name} ${signed(c.score)}?`)}">Ask AI why it scored ${signed(c.score)}</button>`}</div>`;
   showModal(anchor);
 }
 
@@ -781,6 +804,11 @@ function renderCalendar() {
   $("calUpdated").textContent = c.demo_mode ? "Sample events (demo mode)"
     : c.refresh.running ? "Fetching earnings dates and economic releases…"
     : c.updated_at ? `Earnings & economic releases updated ${fmtDateTime(c.updated_at)}` : "Earnings & economic releases not fetched yet – click Refresh";
+  const cov = c.coverage || {};
+  $("calCoverage").className = `cal-coverage small ${cov.problems?.length && !c.demo_mode ? "stale" : "muted"}`;
+  $("calCoverage").textContent = c.demo_mode ? "" : cov.problems?.length
+    ? `Out of date: ${cov.problems.join("; ")}. The full scan scores inflation, Fed, economic data and earnings news as usual until it's current – click Refresh calendar.`
+    : `Economic releases known through ${shortDate(cov.econ_through)} (the free feed only lists the current week; next week's releases appear on Sunday). Mega-cap earnings dates checked ${cov.earnings_checked_at ? fmtDateTime(cov.earnings_checked_at) : "–"}.`;
   $("calRefresh").disabled = c.demo_mode || c.refresh.running;
   if (c.refresh.error) showError(`Calendar refresh failed: ${c.refresh.error}`);
 
@@ -1059,9 +1087,11 @@ function renderInputs(h) {
       const cls = r.verdict === "predictive" ? "predictive" : r.verdict === "misleading" ? "misleading" : "quiet";
       const avgs = [r.avg_when_bullish != null ? `when bullish SPY averaged ${signed(r.avg_when_bullish)}` : null,
         r.avg_when_bearish != null ? `when bearish ${signed(r.avg_when_bearish)}` : null].filter(Boolean).join(", ");
+      const rel = r.release_sides ? `<div class="muted small" title="Days with a scheduled release in this category (CPI, FOMC, jobs, earnings…)">release days: ${pct(r.release_hit_rate)} (${r.release_hits}/${r.release_sides})</div>` : "";
+      const quiet = r.quiet_days ? `<div class="muted small" title="Nothing scheduled and nothing new: no call made">+${r.quiet_days} quiet</div>` : "";
       return `${head}<tr title="${esc(avgs)}"><td>${esc(r.name.replace(" (120 Sessions)", ""))}</td>
-        <td>${r.sides} <span class="muted small">of ${r.days} days</span></td>
-        <td>${r.hit_rate == null ? "–" : `<strong>${pct(r.hit_rate)}</strong> <span class="muted small">${r.hits}/${r.sides}</span>`}</td>
+        <td>${r.sides} <span class="muted small">of ${r.days} days</span>${quiet}</td>
+        <td>${r.hit_rate == null ? "–" : `<strong>${pct(r.hit_rate)}</strong> <span class="muted small">${r.hits}/${r.sides}</span>`}${rel}</td>
         <td class="${r.corr > 0.05 ? "bull" : r.corr < -0.05 ? "bear" : "muted"}-text">${r.corr == null ? "–" : (r.corr > 0 ? "+" : "") + fmt(r.corr, 2)}</td>
         <td class="muted small">${esc(learnedWeightText(h, r.key))}</td>
         <td><span class="verdict-chip ${cls}">${esc(r.verdict)}</span></td></tr>`;
@@ -1245,7 +1275,7 @@ function frameBreakdownHtml(f) {  // a saved 1-day / 1-week breakdown
   return `<div class="numbers">Score ${signed(f.score)}${f.label ? ` ${esc(f.label)}` : ""}${f.trend ? ` · ${esc(f.trend)}` : ""}${f.as_of ? ` · bar of ${esc(fmtDateTime(f.as_of))}` : ""}</div>
     <table class="kv">${f.components.map((c) => `<tr><td>${esc(c.name)} <span class="muted small">(${Math.round(c.weight * 100)}%)</span>
       ${c.reasons?.length ? `<div class="muted small">${c.reasons.map(esc).join("<br>")}</div>` : c.detail ? `<div class="muted small">${esc(c.detail)}</div>` : ""}</td>
-      <td><strong class="${tone(c.score)}-text">${signed(c.score)}</strong></td></tr>`).join("")}</table>
+      <td>${c.quiet ? `<span class="muted">quiet</span>` : `<strong class="${tone(c.score)}-text">${signed(c.score)}</strong>`}</td></tr>`).join("")}</table>
     ${ind ? `<div class="muted small" style="margin-top:6px">${esc(ind)}</div>` : ""}`;
 }
 
@@ -1367,7 +1397,7 @@ function openPrediction(p, anchor) {
     <h4>SPY technicals at the time</h4>
     <div id="predFrames" data-date="${esc(p.target_date)}">${techFramesHtml(p, "120")}</div>
     <h4>News category scores at the time</h4>
-    <table class="kv">${p.categories.map((c) => `<tr><td>${esc(names[c.key] || c.key)}<div class="muted small">${esc(c.headline || "")}</div>
+    <table class="kv">${p.categories.map((c) => `<tr><td>${esc(names[c.key] || c.key)}${modeTag(c)}<div class="muted small">${esc(c.headline || "")}</div>
       ${c.news_times?.after_open ? `<div class="muted small">${c.news_times.after_open} of ${c.news_times.count} headlines came out after the open</div>` : ""}</td>
       <td><strong class="${tone(c.score)}-text">${signed(c.score)}</strong></td></tr>`).join("")}</table>
     ${p.adjustments ? `<h4>What the model learned</h4>${p.adjustments.length
