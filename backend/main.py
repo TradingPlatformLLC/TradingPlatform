@@ -327,7 +327,7 @@ async def run_scan_job(trigger: str = "manual") -> None:
         return
     scan_state.update(running=True, status="running", step=0, total=0, message="Starting scan", error=None,
                       trigger=trigger, history_kept_from=None, timing=None, filled=[], not_saved=None, results_found=None,
-                      forecast=None, saving=False, started_at=datetime.now(ET).isoformat(), finished_at=None)
+                      forecast=None, saving=False, final_graded=None, final_grade_at=None, started_at=datetime.now(ET).isoformat(), finished_at=None)
     task = asyncio.create_task(_scan_work(trigger))
     _scan_task["task"] = task
     try:
@@ -369,6 +369,7 @@ async def _scan_work(trigger: str) -> None:
             from . import llm
 
             await llm.check_ready()  # fail fast if Ollama isn't running, before slower steps
+            await final_grade_before_scan(progress)
 
             # The calendar and SPY's charts are only needed for the summary at the end, so they are
             # fetched at the same time as the news is downloaded and scored.
@@ -637,7 +638,7 @@ def next_auto_scan(now: datetime, cfg: dict, last_run: datetime | None) -> datet
 
 # The day's final grade, run on its own at the time chosen in Settings ("Final grade"): fresh prices,
 # then grading and learning. If the program wasn't running then, it happens as soon as it starts.
-grade_state: dict = {"last_run": None, "graded": 0, "error": None, "step": None}
+grade_state: dict = {"last_run": None, "graded": 0, "error": None, "step": None, "day": None}
 
 
 def final_grade_due(now: datetime, last_day) -> bool:
@@ -668,7 +669,30 @@ async def check_surprise_news(final_check: bool = True) -> int:
     return n
 
 
+async def final_grade_before_scan(progress) -> None:
+    """A full scan after the close is also the day's final grade, whatever time Settings has for it.
+    It runs first, so the late-news check still compares with the morning's scan, not this one."""
+    when = await asyncio.to_thread(learning.request_early_grade)
+    if when and when > datetime.now(ET):  # closed less than 15 minutes ago: the official close isn't in yet
+        scan_state["final_grade_at"] = when.isoformat()
+        return
+    if not await asyncio.to_thread(learning.final_grade_waiting):
+        return
+    progress(0, 0, "Final grade: checking the close and the news since the morning scan")
+    grade_state["day"] = today_et()
+    n = await run_final_grade()
+    scan_state["final_graded"] = n
+
+
+_final_grade_lock = asyncio.Lock()  # the scheduled final grade and a scan's never run at the same time
+
+
 async def run_final_grade() -> int:
+    async with _final_grade_lock:
+        return await _run_final_grade()
+
+
+async def _run_final_grade() -> int:
     try:
         await check_surprise_news()
         n = await asyncio.to_thread(grade_predictions, True)
@@ -682,7 +706,6 @@ async def run_final_grade() -> int:
 
 
 async def final_grade_loop() -> None:
-    last_day = None
     try:  # a day that closed while the program was off: score its late news before anything grades it
         if await asyncio.to_thread(learning.surprise_due):
             await check_surprise_news(final_check=False)
@@ -691,8 +714,8 @@ async def final_grade_loop() -> None:
         log.exception("late-news check at start-up failed")
     while True:
         now = datetime.now(ET)
-        if final_grade_due(now, last_day):
-            last_day = now.date()
+        if final_grade_due(now, grade_state.get("day")):
+            grade_state["day"] = now.date()
             await run_final_grade()
         await asyncio.sleep(60)
 

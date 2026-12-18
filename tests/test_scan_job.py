@@ -23,6 +23,10 @@ def stubs(tmp_path, monkeypatch):
     async def no_forecast(brief, tech):
         return None
     monkeypatch.setattr(main, "make_day_forecast", no_forecast)
+
+    async def no_final_grade(progress):
+        return None
+    monkeypatch.setattr(main, "final_grade_before_scan", no_final_grade)
     monkeypatch.setattr(main.calendar_service, "events_on", lambda d: [])
     monkeypatch.setattr(main.calendar_service, "recent_events", lambda days=3: [])
     refreshed = []
@@ -67,6 +71,7 @@ def test_scan_failure_is_reported(monkeypatch):
 
 
 
+REAL_FINAL_GRADE_BEFORE_SCAN = main.final_grade_before_scan  # the fixture stubs it for the other tests
 REAL_TECHNICAL_SUMMARY = main.technical_summary  # the fixture stubs it out for the scan-job tests
 
 
@@ -191,3 +196,32 @@ def test_the_first_scan_of_the_day_saves_a_close_forecast(monkeypatch, stubs):
     monkeypatch.setattr(news_agent, "run_scan", fake_scan)
     asyncio.run(main.run_scan_job())
     assert got["fc"] == {"change_pct": 0.4} and main.scan_state["forecast"] == {"change_pct": 0.4}
+
+
+def test_a_scan_after_the_close_runs_the_final_grade_first(monkeypatch):
+    import backend.main as m
+    from backend import learning
+    order = []
+
+    async def grade():
+        order.append("final grade")
+        return 1
+    monkeypatch.setattr(m, "run_final_grade", grade)
+    monkeypatch.setattr(learning, "request_early_grade", lambda now=None: m.datetime.now(m.ET) - m.timedelta(minutes=1))
+    monkeypatch.setattr(learning, "final_grade_waiting", lambda now=None: True)
+    steps = []
+    m.scan_state.update(final_graded=None, final_grade_at=None)
+    asyncio.run(REAL_FINAL_GRADE_BEFORE_SCAN(lambda s, t, msg: steps.append(msg)))
+    assert order == ["final grade"] and m.scan_state["final_graded"] == 1 and m.grade_state["day"] == m.today_et()
+    assert "Final grade" in steps[0]
+    # closed less than 15 minutes ago: not yet, and the scan bar says when
+    order.clear()
+    later = m.datetime.now(m.ET) + m.timedelta(minutes=10)
+    monkeypatch.setattr(learning, "request_early_grade", lambda now=None: later)
+    asyncio.run(REAL_FINAL_GRADE_BEFORE_SCAN(lambda *a: None))
+    assert order == [] and m.scan_state["final_grade_at"] == later.isoformat()
+    # nothing waiting (already graded, or no prediction today): nothing to do
+    monkeypatch.setattr(learning, "request_early_grade", lambda now=None: m.datetime.now(m.ET))
+    monkeypatch.setattr(learning, "final_grade_waiting", lambda now=None: False)
+    asyncio.run(REAL_FINAL_GRADE_BEFORE_SCAN(lambda *a: None))
+    assert order == []

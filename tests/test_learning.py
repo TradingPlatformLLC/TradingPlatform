@@ -590,3 +590,20 @@ def test_a_day_without_late_news_grades_as_before():
 def test_surprise_days_are_left_out_of_the_input_report():
     rec, _ = _war_at_noon(-85)
     assert learning.input_stats([rec]) == []
+
+
+def test_a_full_scan_after_the_close_moves_the_final_grade_earlier(tmp_path, monkeypatch):
+    from datetime import datetime as dt
+    from backend import storage, user_settings
+    monkeypatch.setattr(storage, "DATA_DIR", tmp_path)
+    user_settings.update({"grade_after_close_minutes": 120})
+    d = dt(2026, 12, 16, tzinfo=learning.ET).date()
+    assert learning.grade_time(d) == dt(2026, 12, 16, 18, 0, tzinfo=learning.ET)          # Settings: 2 h after
+    assert learning.request_early_grade(dt(2026, 12, 16, 15, 30, tzinfo=learning.ET)) is None  # before the close
+    at = learning.request_early_grade(dt(2026, 12, 16, 16, 5, tzinfo=learning.ET))
+    assert at == dt(2026, 12, 16, 16, 15, tzinfo=learning.ET)                                # never before close + 15 min
+    assert learning.grade_time(d) == at
+    learning.request_early_grade(dt(2026, 12, 16, 16, 40, tzinfo=learning.ET))
+    assert learning.grade_time(d) == dt(2026, 12, 16, 16, 40, tzinfo=learning.ET)
+    assert learning.grade_time(dt(2026, 12, 17, tzinfo=learning.ET).date()) == dt(2026, 12, 17, 18, 0, tzinfo=learning.ET)
+    assert learning.request_early_grade(dt(2026, 12, 19, 17, 0, tzinfo=learning.ET)) is None  # Saturday
