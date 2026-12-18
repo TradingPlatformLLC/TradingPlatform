@@ -451,3 +451,13 @@ table.kv td:last-child { text-align: right; }
 .set-row input[type="text"] { width: 220px; font: inherit; padding: 4px 6px; background: var(--surface-2); color: inherit; border: 1px solid var(--border); border-radius: 6px; }
 .notify-note { margin: 0 0 8px; line-height: 1.5; }
 .notify-note .topic-name { font-size: 14px; user-select: all; }
+
+/* little "i" next to a setting: hover or tap for the explanation (app.js info()) */
+.info { display: inline-flex; align-items: center; justify-content: center; width: 15px; height: 15px; margin-left: 6px;
+  border: 1px solid var(--text-secondary); border-radius: 50%; color: var(--text-secondary); font: italic 600 10px/1 Georgia, serif;
+  vertical-align: 1px; cursor: help; user-select: none; }
+.info:hover, .info:focus { color: var(--text-primary); border-color: var(--text-primary); outline: none; }
+.tip { position: fixed; z-index: 100; max-width: 280px; padding: 8px 10px; background: var(--surface-2, #26272b);
+  border: 1px solid #3a3b3f; border-radius: 8px; box-shadow: 0 8px 24px rgba(0, 0, 0, .5); color: var(--text-primary);
+  font-size: 12px; line-height: 1.45; pointer-events: none; }
+.tip[hidden] { display: none; }

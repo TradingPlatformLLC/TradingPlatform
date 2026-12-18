@@ -1574,6 +1574,33 @@ function hhmmText(hhmm) {
   return `${h % 12 || 12}:${String(m).padStart(2, "0")} ${h < 12 ? "AM" : "PM"}`;
 }
 
+/* A little "i": hover (or tap) shows the explanation in a floating tip, so Settings stays short. */
+function info(text) {
+  return `<span class="info" tabindex="0" role="img" aria-label="${esc(text)}" data-tip="${esc(text)}">i</span>`;
+}
+(() => {
+  const tip = document.createElement("div");
+  tip.className = "tip"; tip.hidden = true; tip.setAttribute("role", "tooltip");
+  document.body.appendChild(tip);
+  let cur = null;
+  const show = (el) => {
+    cur = el; tip.textContent = el.dataset.tip; tip.hidden = false;
+    const r = el.getBoundingClientRect(), w = tip.offsetWidth, h = tip.offsetHeight;
+    const left = Math.max(8, Math.min(r.left + r.width / 2 - w / 2, innerWidth - w - 8));
+    const top = r.bottom + 6 + h > innerHeight - 8 ? r.top - h - 6 : r.bottom + 6;
+    tip.style.left = `${left}px`; tip.style.top = `${top}px`;
+  };
+  const hide = () => { cur = null; tip.hidden = true; };
+  document.addEventListener("mouseover", (e) => { const el = e.target.closest?.(".info[data-tip]"); if (el) show(el); });
+  document.addEventListener("mouseout", (e) => { if (e.target.closest?.(".info[data-tip]")) hide(); });
+  document.addEventListener("focusin", (e) => { const el = e.target.closest?.(".info[data-tip]"); el ? show(el) : hide(); });
+  document.addEventListener("click", (e) => {  // tap on touch screens; never ticks the checkbox of its row
+    const el = e.target.closest?.(".info[data-tip]");
+    if (el) { e.preventDefault(); cur === el && !tip.hidden ? hide() : show(el); } else hide();
+  }, true);
+  document.addEventListener("scroll", hide, true);
+})();
+
 function settingsHtml() {
   const s = settingsData;
   if (!s) return `<h3 id="modalTitle">Settings</h3><p class="muted">Settings couldn't be loaded. Is the program still running?</p>`;
@@ -1584,43 +1611,38 @@ function settingsHtml() {
     <h3 id="modalTitle">Settings</h3>
     <div class="set-group">
       <h4>Time</h4>
-      <label class="set-row"><span>Time zone</span>
+      <label class="set-row"><span><span>Time zone${info("All times in the app – events, charts, scans, the AI briefing – are shown in this zone.")}</span></span>
         <select data-set="timezone">${Object.entries(s.timezones).map(([v, l]) => opt(v, l, s.timezone)).join("")}</select></label>
       <label class="set-row"><span>Clock</span>
         <select data-set="clock">${opt("12h", "12-hour (2:30 PM)", s.clock)}${opt("24h", "24-hour (14:30)", s.clock)}</select></label>
-      <div class="muted small">Now: <strong>${esc(fmtTime(Date.now(), true))}</strong> · Market (New York): ${esc(marketNow)} ET.
-        All times in the app – events, charts, scans, the AI briefing – are shown in this zone.</div>
+      <div class="muted small">Now: <strong>${esc(fmtTime(Date.now(), true))}</strong> · Market (New York): ${esc(marketNow)} ET</div>
     </div>
     <div class="set-group">
       <h4>Trading</h4>
-      <label class="set-row"><span>What I trade<small>Sets how new predictions are graded and which learned chart mix the day score uses</small></span>
+      <label class="set-row"><span><span>What I trade${info("Sets how new predictions are graded and which learned chart mix the day score uses. Each choice keeps its own learned mix of the 1 Day, 1 Week and 120 Sessions charts. Predictions already saved keep the grading they were made with.")}</span></span>
         <select data-set="trade_style">${Object.entries(s.trade_styles || {}).map(([v, l]) => opt(v, l, s.trade_style)).join("")}</select></label>
-      <div class="muted small">Each choice keeps its own learned mix of the 1 Day, 1 Week and 120 Sessions charts.
-        Predictions already saved keep the grading they were made with.</div>
     </div>
     <div class="set-group">
       <h4>Scans</h4>
-      <label class="set-row"><span>Full scan when the program starts<small>Skipped if one ran in the last hour. After the close only if today's final grade still needs saving</small></span>
+      <label class="set-row"><span><span>Full scan when the program starts${info("Skipped if one ran in the last hour. After the close only if today's final grade still needs saving")}</span></span>
         <input type="checkbox" data-set="scan_on_start" ${s.scan_on_start ? "checked" : ""}></label>
       <label class="set-row"><span>Scheduled full scan on trading days</span>
         <input type="checkbox" data-set="auto_scan_enabled" ${s.auto_scan_enabled ? "checked" : ""}></label>
-      <label class="set-row"><span>Scheduled scan time (${esc(tzAbbr())})<small>The day's first scheduled scan</small></span>
+      <label class="set-row"><span><span>Scheduled scan time (${esc(tzAbbr())})${info("The day's first scheduled scan")}</span></span>
         <input type="time" data-set="auto_scan_time_local" value="${esc(s.auto_scan_time_local)}" ${s.auto_scan_enabled ? "" : "disabled"}></label>
-      <label class="set-row"><span>Repeat the full scan<small>After the first one, until the close. Each scan takes a few minutes and keeps the graphics card busy; Score History keeps the day's first scan</small></span>
+      <label class="set-row"><span><span>Repeat the full scan${info("After the first one, until the close. Each scan takes a few minutes and keeps the graphics card busy; Score History keeps the day's first scan")}</span></span>
         <select data-set="auto_scan_repeat_minutes" ${s.auto_scan_enabled ? "" : "disabled"}>${(s.repeat_choices || [0]).map((n) => opt(n,
           !n ? "No – once a day" : n < 60 ? `Every ${n} min` : n === 60 ? "Every hour" : `Every ${n / 60} hours`, s.auto_scan_repeat_minutes)).join("")}</select></label>
       <div class="muted small">${s.next_auto_scan ? `Next scheduled full scan: ${esc(nextScanText(s.next_auto_scan))}` : "No scheduled full scan."}</div>
-      <label class="set-row"><span>Final grade<small>When the day's prediction is graded against the close and the model learns. Runs on its own; if the program is off then, as soon as it starts. A full scan after the close also does it first</small></span>
+      <label class="set-row"><span><span>Final grade${info("When the day's prediction is graded against the close and the model learns. Runs on its own; if the program is off then, as soon as it starts. A full scan after the close also does it first")}</span></span>
         <select data-set="grade_after_close_minutes">${(s.grade_choices || []).map((c) => opt(c.minutes,
           `${hhmmText(c.local)} ${tzAbbr()} (${c.minutes < 60 ? `${c.minutes} min` : `${c.minutes / 60} h`} after the close)`, s.grade_after_close_minutes)).join("")}</select></label>
-      <label class="set-row"><span>Quick update (no AI)<small>SPY prices, calendar and new headlines</small></span>
+      <label class="set-row"><span><span>Quick update (no AI)${info("SPY prices, calendar and new headlines")}</span></span>
         <select data-set="quick_update_minutes">${s.quick_choices.map((n) => opt(n, n ? `Every ${n} min` : "Off", s.quick_update_minutes)).join("")}</select></label>
     </div>
     <div class="set-group">
-      <h4>Phone notifications</h4>
-      <div class="muted small">Get the scores on your phone with the free <b>ntfy</b> app (App Store / Google Play, no account).
-        In the app tap <b>+</b>, subscribe to the topic name below, then press <b>Send test</b>. Anyone who knows the name can read it, so keep it private.</div>
-      <label class="set-row"><span>Topic name<small>Just the name, without “ntfy.sh/”. Not a phone number. Empty = off</small></span>
+      <h4>Phone notifications${info("Get the scores on your phone with the free ntfy app (App Store / Google Play, no account). In the app tap +, subscribe to the topic name below, then press Send test. Anyone who knows the name can read it, so keep it private.")}</h4>
+      <label class="set-row"><span><span>Topic name${info("Just the name, without “ntfy.sh/”. Not a phone number. Empty = off")}</span></span>
         <input type="text" data-set="notify_topic" value="${esc(s.notify_topic || "")}" placeholder="e.g. spydesk-k7q2m9xw4t" spellcheck="false" autocomplete="off" maxlength="64"></label>
       <div class="set-buttons">
         <button type="button" class="btn" data-notify="new">Make one up</button>
@@ -1633,7 +1655,7 @@ function settingsHtml() {
     </div>
     <div class="set-group">
       <h4>AI</h4>
-      <label class="set-row"><span>Thinking mode<small>More careful scoring, slower full scans</small></span>
+      <label class="set-row"><span><span>Thinking mode${info("More careful scoring, slower full scans")}</span></span>
         <input type="checkbox" data-set="ai_thinking" ${s.ai_thinking ? "checked" : ""}></label>
     </div>
     <div class="set-status muted small" id="setStatus" aria-live="polite">Changes save automatically.</div>`;
