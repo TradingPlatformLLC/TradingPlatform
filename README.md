@@ -365,6 +365,16 @@ When a scan finishes, the bar under the header shows where the time went
   minutes and keeps the graphics card busy, and Score History keeps the day's first scan. Settings
   shows when the next scheduled scan will start. (`AUTO_SCAN_TIME=08:45` in `.env` sets the
   starting default.)
+- **Phone notifications** (Settings → Phone notifications), free through the **ntfy** app (App
+  Store / Google Play, no account). ntfy doesn't use phone numbers: your phone subscribes to a
+  private *topic name*. Press **Make one up** (or type your own, 6–64 letters, numbers, - or _),
+  subscribe to the same name in the ntfy app (tap **+**), then press **Send test**. After a full
+  scan you get the day score, news and chart scores, the close forecast, the options posture,
+  today's events in your time zone and the expected move. **When to send:** after the morning scan
+  (the day's first, the one Score History saves), also after later scans when the day score moves
+  20+ points or changes label, or after every full scan. Anyone who knows the topic name can read
+  it, so keep it private. A failed notification never affects the scan; Settings shows the last
+  one sent or the error. `NTFY_SERVER` in `.env` points it at your own ntfy server if you run one.
 - If Ollama isn't running or the model isn't downloaded, the scan stops right away and the
   dashboard tells you what to do. If the SPY price download fails, the app shows sample data and a
   red warning banner.
@@ -379,6 +389,7 @@ backend/
   llm.py              Ollama calls with JSON output validated against Pydantic models
   chat.py             "Ask AI" chat: snapshot of every score and rule, streamed Ollama answers
   calendar_service.py earnings dates + weekly economic releases, merged with computed dates; how current it is
+  notify.py          phone notifications through ntfy (the message and when to send it)
   catalyst_schedule.py  which news categories have a scheduled release today (release day / off day / quiet)
   market_calendar.py  NYSE holidays, early closes, OPEX/quad witching, FOMC dates
   technicals.py       SPY indicators, support/resistance, technical score

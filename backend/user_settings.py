@@ -67,6 +67,8 @@ def defaults() -> dict:
         "ai_thinking": settings.ollama_think in {"on", "true"},
         "trade_style": "1-2dte",
         "grade_after_close_minutes": 15,
+        "notify_topic": "",          # ntfy topic the phone subscribes to ("" = notifications off)
+        "notify_when": "first",      # see notify.WHEN
         "chart": dict(CHART_DEFAULTS),
     }
 
@@ -92,11 +94,17 @@ def public(values: dict | None = None) -> dict:
     return {**v,
             "auto_scan_time_local": _convert(v["auto_scan_time_et"], ET, ZoneInfo(v["timezone"])),
             "timezones": TIMEZONES, "quick_choices": list(QUICK_CHOICES), "trade_styles": TRADE_STYLES,
-            "repeat_choices": list(REPEAT_CHOICES),
+            "repeat_choices": list(REPEAT_CHOICES), "notify_choices": _notify_when(),
             # each choice as a clock time after a normal 4:00 PM close, in Eastern and in the chosen zone
             "grade_choices": [{"minutes": m, "et": _after_close(m),
                                "local": _convert(_after_close(m), ET, ZoneInfo(v["timezone"]))}
                               for m in GRADE_CHOICES]}
+
+
+def _notify_when() -> dict:
+    from .notify import WHEN
+
+    return WHEN
 
 
 def _after_close(minutes: int) -> str:
@@ -132,6 +140,17 @@ def update(changes: dict) -> dict:
         if n not in REPEAT_CHOICES:
             raise ValueError(f"the full scan repeat must be one of {REPEAT_CHOICES} minutes")
         v["auto_scan_repeat_minutes"] = n
+    if "notify_topic" in changes:
+        from .notify import TOPIC_RE
+
+        t = str(changes["notify_topic"] or "").strip()
+        if t and not TOPIC_RE.match(t):
+            raise ValueError("the topic name must be 6-64 letters, numbers, - or _ (no spaces)")
+        v["notify_topic"] = t
+    if "notify_when" in changes:
+        if changes["notify_when"] not in _notify_when():
+            raise ValueError("unknown notification choice")
+        v["notify_when"] = changes["notify_when"]
     if "grade_after_close_minutes" in changes:
         n = int(changes["grade_after_close_minutes"])
         if n not in GRADE_CHOICES:

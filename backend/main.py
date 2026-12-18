@@ -17,7 +17,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.responses import HTMLResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import calendar_service, catalyst_schedule, chat, event_results, forecast, volatility, learning, market_data, news_watch, scoring, storage, user_settings
+from . import calendar_service, catalyst_schedule, chat, notify, event_results, forecast, volatility, learning, market_data, news_watch, scoring, storage, user_settings
 from .config import APP_VERSION, FRONTEND_DIR, settings
 from .demo_data import sample_brief, sample_news_watch
 from .market_calendar import is_trading_day, market_close
@@ -435,6 +435,7 @@ async def _scan_work(trigger: str) -> None:
             if rec and rec.get("kept"):
                 scan_state["history_kept_from"] = rec.get("scanned_at")
                 scan_state["filled"] = rec.get("filled") or []  # chart scores the first scan was missing
+            asyncio.create_task(notify_after_scan(rec))  # phone notification, never holds up the scan
         scan_state.update(step=scan_state["total"] or 1, total=scan_state["total"] or 1,
                           message="Scan finished", status="done")
     except asyncio.CancelledError:
@@ -464,6 +465,32 @@ def calendar_due(now: datetime | None = None) -> bool:
         return True
     return bool(calendar_service.coverage(now.date())["problems"]) and \
         now - datetime.fromisoformat(updated) >= CALENDAR_RETRY
+
+
+notify_state: dict = {"last_sent": None, "last_title": None, "error": None}
+
+
+async def notify_after_scan(rec: dict | None) -> bool:
+    """Send the phone notification after a full scan, if Settings asks for one (notify.py). Returns
+    whether one was sent. Never raises: a failed notification mustn't affect the scan."""
+    cfg = user_settings.get()
+    if not cfg["notify_topic"] or settings.demo_mode:
+        return False
+    try:
+        dash = await asyncio.to_thread(build_dashboard)
+        first = bool(rec) and rec.get("saved") is not False and not rec.get("kept")  # the day's saved prediction
+        o, today = dash["overall"], today_et().isoformat()
+        if not notify.should_send(cfg["notify_when"], first, o["score"], o["label"], today):
+            return False
+        title, msg, tags = notify.compose(dash, cfg["timezone"], "Morning scan" if first else "Updated scan")
+        await asyncio.to_thread(notify.send, cfg["notify_topic"], title, msg, tags)
+        notify.remember(o["score"], o["label"], today)
+        notify_state.update(last_sent=datetime.now(ET).isoformat(), last_title=title, error=None)
+        return True
+    except Exception as exc:
+        log.warning("the phone notification failed: %s", exc)
+        notify_state["error"] = f"{type(exc).__name__}: {exc}"
+        return False
 
 
 def todays_schedule(now: datetime | None = None) -> dict:
@@ -797,7 +824,31 @@ async def version():
 
 def _settings_out(values: dict) -> dict:
     nxt = next_auto_scan(datetime.now(ET), user_settings.get(), auto_state["last_run"])
-    return {**values, "app_version": APP_VERSION, "next_auto_scan": nxt.isoformat() if nxt else None}
+    return {**values, "app_version": APP_VERSION, "next_auto_scan": nxt.isoformat() if nxt else None,
+            "notify_status": notify_state}
+
+
+@app.post("/api/notify/test")
+async def notify_test(body: dict | None = None):
+    """Send a test notification (with today's scores) to the topic in Settings, or the one given."""
+    topic = str((body or {}).get("topic") or user_settings.get()["notify_topic"]).strip()
+    if not notify.TOPIC_RE.match(topic):
+        raise HTTPException(400, "Enter a topic name first (6-64 letters, numbers, - or _).")
+    try:
+        dash = await asyncio.to_thread(build_dashboard)
+        title, msg, tags = notify.compose(dash, user_settings.get()["timezone"], "Test")
+    except Exception:  # no scan yet, or no prices: still check the phone receives it
+        title, msg, tags = "SPY Options Desk - Test", "Notifications work. Scores arrive after the next full scan.", ""
+    try:
+        await asyncio.to_thread(notify.send, topic, title, msg, tags)
+    except Exception as exc:
+        raise HTTPException(502, f"Couldn't send it: {exc}. Is the computer online?")
+    return {"sent": True, "title": title}
+
+
+@app.get("/api/notify/new-topic")
+async def notify_new_topic():
+    return {"topic": notify.new_topic()}
 
 
 @app.get("/api/settings")
