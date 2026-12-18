@@ -141,11 +141,11 @@ def update(changes: dict) -> dict:
             raise ValueError(f"the full scan repeat must be one of {REPEAT_CHOICES} minutes")
         v["auto_scan_repeat_minutes"] = n
     if "notify_topic" in changes:
-        from .notify import TOPIC_RE
+        from .notify import topic_problem
 
         t = str(changes["notify_topic"] or "").strip()
-        if t and not TOPIC_RE.match(t):
-            raise ValueError("the topic name must be 6-64 letters, numbers, - or _ (no spaces)")
+        if t and topic_problem(t):
+            raise ValueError(topic_problem(t))
         v["notify_topic"] = t
     if "notify_when" in changes:
         if changes["notify_when"] not in _notify_when():

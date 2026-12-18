@@ -1704,9 +1704,11 @@ $("modalBody").addEventListener("click", async (ev) => {
   status.textContent = "Sending a test notification…";
   status.className = "set-status muted small";
   try {
-    await api("/api/notify/test", { method: "POST", headers: { "Content-Type": "application/json" },
+    const r = await api("/api/notify/test", { method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ topic: input.value.trim() }) });
-    status.textContent = "Test sent ✓ – it should be on your phone in a few seconds.";
+    status.innerHTML = `Test sent ✓ – ntfy received it. Not on your phone? In the ntfy app the subscription must be exactly
+      <b>${esc(input.value.trim())}</b> (capitals count), and notifications for ntfy must be allowed in the phone's settings.
+      You can also open <a href="${esc(r.url)}" target="_blank" rel="noopener noreferrer">${esc(r.url)}</a> on the phone: the test shows there too.`;
     status.className = "set-status bull-text small";
   } catch (e) {
     status.textContent = e.message;

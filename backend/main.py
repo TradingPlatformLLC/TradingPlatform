@@ -832,8 +832,10 @@ def _settings_out(values: dict) -> dict:
 async def notify_test(body: dict | None = None):
     """Send a test notification (with today's scores) to the topic in Settings, or the one given."""
     topic = str((body or {}).get("topic") or user_settings.get()["notify_topic"]).strip()
-    if not notify.TOPIC_RE.match(topic):
-        raise HTTPException(400, "Enter a topic name first (6-64 letters, numbers, - or _).")
+    if not topic:
+        raise HTTPException(400, "Enter a topic name first, or click Make one up.")
+    if notify.topic_problem(topic):
+        raise HTTPException(400, notify.topic_problem(topic) + ".")
     try:
         dash = await asyncio.to_thread(build_dashboard)
         title, msg, tags = notify.compose(dash, user_settings.get()["timezone"], "Test")
@@ -842,8 +844,11 @@ async def notify_test(body: dict | None = None):
     try:
         await asyncio.to_thread(notify.send, topic, title, msg, tags)
     except Exception as exc:
-        raise HTTPException(502, f"Couldn't send it: {exc}. Is the computer online?")
-    return {"sent": True, "title": title}
+        log.warning("test notification to ntfy failed: %s: %s", type(exc).__name__, exc)
+        raise HTTPException(502, f"Your computer couldn't send it ({type(exc).__name__}: {exc}). "
+                                 "Check the internet connection, or whether a firewall or antivirus blocks Python.")
+    log.info("test notification sent to ntfy topic %s", topic)
+    return {"sent": True, "title": title, "url": notify.topic_url(topic)}
 
 
 @app.get("/api/notify/new-topic")
