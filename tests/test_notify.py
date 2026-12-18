@@ -5,13 +5,16 @@ import asyncio
 import pytest
 from fastapi.testclient import TestClient
 
-from backend import main, notify, storage, user_settings
+from backend import learning, main, notify, storage, user_settings
+
+REAL_PREDICTION_BLOCKED = learning.prediction_blocked
 
 
 @pytest.fixture(autouse=True)
 def tmp_store(tmp_path, monkeypatch):
     monkeypatch.setattr(storage, "DATA_DIR", tmp_path)
     main.notify_state.update(last_sent=None, last_title=None, error=None)
+    monkeypatch.setattr(main.learning, "prediction_blocked", lambda now: None)   # as if in the session
 
 
 DASH = {
@@ -21,30 +24,61 @@ DASH = {
              "cautions": ["High-impact event today – expect volatility around the release."]},
     "saved_prediction": {"forecast": {"direction": "up", "change_pct": 0.42, "close": 683.12,
                                       "range": [680.5, 686.0], "prob_up": 62}},
-    "events_today": [{"date": "2026-12-17", "time_et": "8:30 AM ET", "title": "CPI m/m", "importance": "high",
+    "events_today": [{"date": "2026-12-18", "time_et": "8:30 AM ET", "title": "CPI m/m", "importance": "high",
                       "forecast": "0.3%"},
-                     {"date": "2026-12-17", "time_et": "9:00 AM ET", "title": "FOMC Member Bowman Speaks",
+                     {"date": "2026-12-18", "time_et": "9:00 AM ET", "title": "FOMC Member Bowman Speaks",
                       "importance": "low"}],
     "technicals": {"price": 680.25, "change_pct": 0.3,
                    "quote": {"price": 680.25, "change_pct": 0.3, "ref_close": 678.2, "session": "pre-market"},
+                   "vol_regime": {"vix": 16.0},
                    "straddle": {"expiry": "2026-12-18", "move": 5.1, "move_pct": 0.75, "range": [675.15, 685.35]}},
 }
 
 
 def test_message_has_the_scores_in_the_users_time_zone():
     from datetime import datetime
-    now = datetime(2026, 12, 17, 8, 52, tzinfo=notify.ET)
+    now = datetime(2026, 12, 18, 8, 52, tzinfo=notify.ET)
     title, msg, tags = notify.compose(DASH, "America/Chicago", now=now)
     lines = msg.splitlines()
-    assert title == "Thu Dec 17 - SPY +34 Bullish (Morning scan)"
-    assert lines[0] == "Thursday, December 17, 2026 · 7:52 AM CST"
+    assert title == "Fri Dec 18 - SPY +34 Bullish (Morning scan)"
+    assert lines[0] == "Friday, December 18, 2026 · 7:52 AM CST"
     assert lines[1] == "SPY 680.25 (+0.30% from the 678.20 close) · pre-market"
-    assert lines[2] == "Expected range by Fri Dec 18 close: 675.15–685.35 (±$5.10, ±0.75%)"
+    assert lines[2] == "Expected range by today's (Fri Dec 18) close: 675.15–685.35 (±$5.10, ±0.75%)"
     assert lines[3] == "Day score +34 Bullish · News +40 · Charts +25 · confirmed"
     assert "Today's close forecast: ▲ +0.42% → 683.12 (680.50–686.00) · 62% chance up" in msg
     assert "Options: Bullish – Lean long" in msg and "⚠ High-impact event" in msg
     assert "Today: 7:30 AM CST CPI m/m (forecast 0.3%)" in msg and "Bowman" not in msg   # low impact left out
+    assert "Market closed" not in msg
     assert tags == "chart_with_upwards_trend"
+
+
+def test_the_range_is_always_to_todays_close():
+    """1-2 DTE's straddle is for the next trading day: the message shows the VIX range for today instead."""
+    from datetime import datetime
+    now = datetime(2026, 12, 18, 9, 0, tzinfo=notify.ET)
+    monday = {"expiry": "2026-12-21", "move": 7.0, "move_pct": 1.03, "range": [673.0, 687.0]}
+    line = notify.range_line(monday, now, 680.0, 16.0)
+    assert line.startswith("Expected range by today's (Fri Dec 18) close: ") and "VIX estimate" in line
+    assert "Dec 21" not in line
+    assert notify.range_line(monday, now) is None                       # no VIX: no line rather than Monday's
+
+
+def test_after_the_close_no_range_and_it_says_the_market_is_closed(monkeypatch):
+    from datetime import datetime
+    monkeypatch.setattr(learning, "prediction_blocked", REAL_PREDICTION_BLOCKED)
+    now = datetime(2026, 12, 17, 19, 30, tzinfo=notify.ET)              # Thursday evening
+    dash = {**DASH, "technicals": {**DASH["technicals"], "straddle": {
+        "expiry": "2026-12-18", "move": 5.1, "move_pct": 0.75, "range": [675.15, 685.35]}}}
+    _, msg, _ = notify.compose(dash, now=now)
+    assert "Expected range" not in msg and "Dec 18" not in msg
+    assert "Market closed – these are today's final numbers" in msg
+
+
+def test_no_automatic_notification_after_the_close(monkeypatch):
+    monkeypatch.setattr(main.learning, "prediction_blocked", lambda now: "closed")
+    monkeypatch.setattr(main, "build_dashboard", lambda: pytest.fail("not needed"))
+    user_settings.update({"notify_topic": "spydesk-abc123", "notify_when": "every"})
+    assert asyncio.run(main.notify_after_scan({"target_date": "x"})) is False
 
 
 def test_a_0dte_range_says_today():
