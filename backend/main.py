@@ -477,6 +477,8 @@ async def notify_after_scan(rec: dict | None) -> bool:
     cfg = user_settings.get()
     if not cfg["notify_topic"] or settings.demo_mode:
         return False
+    if learning.prediction_blocked(datetime.now(ET)):  # evening, overnight, weekend: nothing for today
+        return False
     try:
         dash = await asyncio.to_thread(build_dashboard)
         first = bool(rec) and rec.get("saved") is not False and not rec.get("kept")  # the day's saved prediction
