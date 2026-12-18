@@ -133,3 +133,10 @@ def test_a_phone_number_is_refused_with_a_plain_explanation(monkeypatch):
     monkeypatch.setattr(main, "build_dashboard", lambda: DASH)
     monkeypatch.setattr(notify, "send", lambda *a, **k: None)
     assert c.post("/api/notify/test", json={"topic": "spydesk-abc123"}).json()["url"] == "https://ntfy.sh/spydesk-abc123"
+
+
+@pytest.mark.parametrize("typed", ["ntfy.sh/TradingPlatform", "https://ntfy.sh/TradingPlatform", " ntfy.sh/TradingPlatform/ ",
+                                   "TradingPlatform"])
+def test_the_ntfy_address_is_reduced_to_the_topic_name(typed):
+    assert notify.normalize_topic(typed) == "TradingPlatform"
+    assert user_settings.update({"notify_topic": typed})["notify_topic"] == "TradingPlatform"
