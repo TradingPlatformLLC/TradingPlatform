@@ -63,6 +63,7 @@ def defaults() -> dict:
         "auto_scan_time_et": auto or "08:45",
         "auto_scan_repeat_minutes": 0,
         "scan_on_start": settings.scan_on_start,
+        "incremental_scans": True,   # later scans of the day re-score only categories with new headlines
         "quick_update_minutes": int(settings.quick_update_minutes),
         "ai_thinking": settings.ollama_think in {"on", "true"},
         "trade_style": "1-2dte",
@@ -123,7 +124,7 @@ def update(changes: dict) -> dict:
         if changes["clock"] not in ("12h", "24h"):
             raise ValueError("clock must be 12h or 24h")
         v["clock"] = changes["clock"]
-    for key in ("auto_scan_enabled", "scan_on_start", "ai_thinking"):
+    for key in ("auto_scan_enabled", "scan_on_start", "ai_thinking", "incremental_scans"):
         if key in changes:
             v[key] = bool(changes[key])
     if "trade_style" in changes:

@@ -86,6 +86,63 @@ statement, an emergency announcement, a surprise revision, a profit warning from
 If there is none, score 0 with low confidence."""
 
 
+# ---------------------------------------------------------------- building on the day's last scan
+# The day's first full scan reads and scores everything. A later scan the same day only sends the AI
+# the categories that have something new since the last scan: new headlines, a scheduled release whose
+# time has passed, or a different plan from the calendar. The rest keep the last scan's result
+# ("carried"), so an hourly scan with little news takes a fraction of the time.
+
+def build_on(prev: dict | None, now: datetime) -> dict | None:
+    """The last scan, if this scan can build on it: from today (New York time), made from pre-market on
+    (4:00 AM ET), with real (not sample) results. None = score everything."""
+    if not prev or prev.get("demo") or not prev.get("generated_at") or not prev.get("categories"):
+        return None
+    then = datetime.fromisoformat(prev["generated_at"]).astimezone(ET)
+    now = now.astimezone(ET)
+    if then.date() != now.date() or then.hour < 4 or then > now:
+        return None
+    return prev
+
+
+def _norm(title: str) -> str:
+    return " ".join((title or "").lower().split())
+
+
+def _new_since(items: list[dict], prev: dict, since: datetime) -> list[dict]:
+    """Headlines published after the last scan that it hadn't already read."""
+    seen = {_norm(x["title"]) for x in prev.get("sources") or []} | {_norm(e) for e in prev.get("key_events") or []}
+    return [i for i in items if i.get("published") and i["published"] > since and _norm(i["title"]) not in seen]
+
+
+def _event_time(e: dict) -> datetime | None:
+    import re
+
+    m = re.match(r"(\d{1,2}):(\d{2})\s*([AP]M)", e.get("time_et") or "", re.I)
+    if not m or not e.get("date"):
+        return None
+    h = int(m.group(1)) % 12 + (12 if m.group(3).upper() == "PM" else 0)
+    return datetime.fromisoformat(e["date"]).replace(hour=h, minute=int(m.group(2)), tzinfo=ET)
+
+
+def _release_since(plan: dict | None, since: datetime, now: datetime) -> bool:
+    """Did one of this category's scheduled releases come out between the last scan and now? (An event
+    without a usable time counts as maybe, so the category is re-scored.)"""
+    for e in (plan or {}).get("events") or []:
+        t = _event_time(e)
+        if t is None or since < t <= now:
+            return True
+    return False
+
+
+def _can_carry(prev: dict | None, mode: str) -> bool:
+    """Can this category keep its last result? Only with the same plan as then (an off day that was
+    left out as quiet counts as the same), and not after a failed or empty scoring."""
+    if not prev or prev.get("headline") in ("Scoring failed", "No recent headlines found"):
+        return False
+    was = prev.get("mode", "always")
+    return was == mode or (was == "quiet" and mode == "off_day")
+
+
 def _quiet(cat: Category, headline: str, rationale: str, **extra) -> dict:
     """A category with nothing scheduled and nothing new: left out of the news score."""
     return {"key": cat.key, "name": cat.name, "headline": headline, "rationale": rationale, "key_events": [],
@@ -112,9 +169,11 @@ async def _plan_for(cat: Category, schedule) -> dict | None:
 
 
 async def _score_category(cat: Category, now: datetime, sem: asyncio.Semaphore, timing: dict,
-                          schedule=None) -> dict:
+                          schedule=None, prev: dict | None = None, since: datetime | None = None) -> dict:
     """Score one category. `schedule` (an awaitable giving catalyst_schedule.build's result) makes
-    categories with scheduled releases score release days and off days differently."""
+    categories with scheduled releases score release days and off days differently. `prev` is this
+    category's result in the day's last scan (made at `since`): with nothing new since then it's kept
+    as it was, without an AI call; with new headlines the AI updates it."""
     t0 = time.monotonic()
     items, errors = await asyncio.to_thread(news_sources.collect, cat)
     timing["news_s"] = max(timing.get("news_s", 0.0), time.monotonic() - t0)
@@ -146,13 +205,27 @@ async def _score_category(cat: Category, now: datetime, sem: asyncio.Semaphore, 
                         + "\n")
     elif mode == "release":
         calendar_txt = (f"{RELEASE_RULES}\nScheduled:\n{catalyst_schedule.event_lines(plan['events'] + plan['minor'], now)}\n\n")
+    new_items: list[dict] = []
+    if prev is not None and since is not None:
+        new_items = _new_since(items, prev, since)
+        if not new_items and not _release_since(plan, since, now) and _can_carry(prev, mode):
+            return {**prev, **{k: v for k, v in sched.items() if k != "mode"}, "carried": True, "carried_from": prev.get("carried_from") or since.isoformat(),
+                    "new_headlines": 0}
     if not items:
         return {"key": cat.key, "name": cat.name, "score": 0, "confidence": 0.0,
                 "headline": "No recent headlines found", "rationale": "No news could be collected for this category"
                 + (f" ({len(errors)} sources failed)." if errors else "."), "key_events": [], "sources": [], **sched}
+    earlier = ""
+    if prev is not None and since is not None and _can_carry(prev, mode) and not prev.get("quiet"):
+        fresh = {_norm(i["title"]) for i in new_items}
+        items = [{**i, "title": f"[NEW] {i['title']}"} if _norm(i["title"]) in fresh else i for i in items]
+        earlier = (f"Earlier today ({since.astimezone(ET):%I:%M %p} ET) this category was scored {prev['score']:+d} "
+                   f"(confidence {prev.get('confidence', 0):.1f}): {prev['headline']}. {prev['rationale']}\n"
+                   f"Headlines marked [NEW] came out since then. Update the score: keep it close to the earlier one "
+                   f"unless the new headlines change the picture.\n\n")
     prompt = (
         f"Current date/time: {now:%A, %B %d, %Y %I:%M %p} ET.\n"
-        f"Category: {cat.name}\nWhat matters here: {cat.focus}.\n\n{calendar_txt}"
+        f"Category: {cat.name}\nWhat matters here: {cat.focus}.\n\n{calendar_txt}{earlier}"
         f"Recent headlines (newest first):\n{news_sources.as_prompt_lines(items)}\n\n"
         "Score this category's impact on SPY for today's session."
     )
@@ -169,19 +242,22 @@ async def _score_category(cat: Category, now: datetime, sem: asyncio.Semaphore, 
         return _quiet(cat, a.headline, f"{a.rationale} (Off day: nothing scheduled and its {score:+d} is under "
                       f"{catalyst_schedule.OFF_DAY_MIN}, so it's left out of the news score.)",
                       **{**sched, "key_events": a.key_events[:5], "sources": sources, "headline_count": len(items),
-                         "published_times": times, "model_score": score})
+                         "published_times": times, "model_score": score,
+                         **({"new_headlines": len(new_items)} if prev is not None else {})})
     return {"key": cat.key, "name": cat.name,
             "score": score, "confidence": max(0.0, min(1.0, a.confidence)),
             "headline": a.headline, "rationale": a.rationale, "key_events": a.key_events[:5],
-            "sources": sources, "headline_count": len(items), "published_times": times, **sched}
+            "sources": sources, "headline_count": len(items), "published_times": times, **sched,
+            **({"new_headlines": len(new_items)} if prev is not None else {})}
 
 
-async def run_scan(context, progress=None, schedule=None) -> dict:
+async def run_scan(context, progress=None, schedule=None, prev: dict | None = None) -> dict:
     """Run the full scan. `context` is an awaitable giving (technical_summary, todays_events); it is
     only needed for the summary at the end, so the caller can gather it while the news is scored.
     `schedule` is an awaitable giving today's catalyst schedule (catalyst_schedule.build), awaited by
     the scheduled categories once their headlines are in (None: every category is scored as usual).
-    `progress(step, total, message)` is called as work completes."""
+    `progress(step, total, message)` is called as work completes. `prev` is the day's last scan
+    (build_on): categories with nothing new since it keep its result without an AI call."""
     from .config import settings
 
     await llm.check_ready()
@@ -198,14 +274,17 @@ async def run_scan(context, progress=None, schedule=None) -> dict:
     if progress:
         progress(0, total, "Collecting news and scoring categories")
     sched_task = asyncio.ensure_future(schedule) if schedule is not None else None
-    tasks = [asyncio.create_task(_score_category(c, now, sem, timing, sched_task)) for c in CATEGORIES]
+    since = datetime.fromisoformat(prev["generated_at"]) if prev else None
+    prev_cats = {c["key"]: c for c in (prev or {}).get("categories") or []}
+    tasks = [asyncio.create_task(_score_category(c, now, sem, timing, sched_task, prev_cats.get(c.key) if prev else None,
+                                                 since)) for c in CATEGORIES]
     try:
         for fut in asyncio.as_completed(tasks):
             r = await fut
             results[r["key"]] = r
             done += 1
             if progress:
-                progress(done, total, f"Scored: {r['name']}")
+                progress(done, total, f"No new news, kept: {r['name']}" if r.get("carried") else f"Scored: {r['name']}")
         await warm
     except asyncio.CancelledError:  # the scan was stopped: stop the AI calls still running, too
         for t in tasks + [warm] + ([sched_task] if sched_task else []):
@@ -268,6 +347,9 @@ async def run_scan(context, progress=None, schedule=None) -> dict:
         "categories": categories_out,
         "schedule": _schedule_info(sched_task),
         "timing": timing,
+        "incremental": ({"since": prev["generated_at"],
+                         "carried": [c["key"] for c in categories_out if c.get("carried")],
+                         "rescored": [c["key"] for c in categories_out if not c.get("carried")]} if prev else None),
     }
 
 

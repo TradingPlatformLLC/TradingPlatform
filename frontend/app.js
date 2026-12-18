@@ -365,6 +365,13 @@ const MODE_TAGS = {
   quiet: ["Quiet", "No scheduled release and nothing new: left out of the news score"],
   normal: ["Calendar not current", "The calendar couldn't confirm today's releases, so this category was scored as usual"],
 };
+/* " · Only new news re-scored: Fed & rates, Geopolitics; 6 unchanged since 10:02 AM" */
+function incrementalText(inc) {
+  if (!inc) return "";
+  const names = Object.fromEntries((state.dash?.brief?.categories || []).map((c) => [c.key, c.name]));
+  const re = inc.rescored.map((k) => names[k] || k);
+  return ` · Only new news re-scored: ${re.length ? re.join(", ") : "none"}; ${inc.carried.length} unchanged since ${fmtTime(inc.since)}`;
+}
 function modeTag(c) {
   const t = MODE_TAGS[c.mode];
   return t ? `<span class="time-tag mode-tag ${esc(c.mode)}" title="${esc(t[1])}">${esc(t[0])}</span>` : "";
@@ -384,6 +391,8 @@ function openCategory(c, anchor) {
     <div class="meta"><span>${esc(c.quiet ? "Quiet – not counted" : labelFor(c.score))}</span>${c.quiet ? "" : `<span>· Confidence ${Math.round(c.confidence * 100)}%</span>`}</div>
     <h3 id="modalTitle">${esc(c.name)} <span class="${c.quiet ? "muted" : tone(c.score) + "-text"}">${c.quiet ? "quiet" : signed(c.score)}</span></h3>
     ${modeHtml(c)}
+    ${c.carried ? `<p class="small muted">No new headlines since ${esc(fmtTime(c.carried_from))}, so the last scan's score was kept (no AI call).</p>`
+      : c.new_headlines ? `<p class="small muted">Updated by the AI for ${c.new_headlines} new headline${c.new_headlines === 1 ? "" : "s"} since the previous scan.</p>` : ""}
     <div class="numbers">${esc(briefText(c.headline))}</div>
     <h4>Why this score</h4>
     <p>${esc(briefText(c.rationale))}</p>
@@ -1501,6 +1510,7 @@ function renderScan(s) {
       ? `dashboard and scores are updated. Score History keeps today's first scan (${fmtTime(s.history_kept_from)})`
         + (s.filled?.length ? ` and added the ${s.filled.map((x) => FRAME_INFO[x].name).join(" and ")} score it was missing` : "")
       : "dashboard, scores and history are updated")
+      + incrementalText(s.incremental)
       + (s.forecast ? ` · Today's close forecast: ${ARROW[s.forecast.direction]} ${pct2(s.forecast.change_pct)} → ${fmt(s.forecast.close, 2)}` : "")
       + ((n) => n ? ` · ${n} event result${n === 1 ? "" : "s"} added to the calendar` : "")((s.results_found?.earnings || 0) + (s.results_found?.releases || 0))
       + (s.final_graded ? ` · Final grade done first: ${s.final_graded} prediction${s.final_graded === 1 ? "" : "s"} graded against the close – see Score History` : "")
@@ -1626,6 +1636,8 @@ function settingsHtml() {
       <h4>Scans</h4>
       <label class="set-row"><span><span>Full scan when the program starts${info("Skipped if one ran in the last hour. After the close only if today's final grade still needs saving")}</span></span>
         <input type="checkbox" data-set="scan_on_start" ${s.scan_on_start ? "checked" : ""}></label>
+      <label class="set-row"><span><span>Later scans: only re-score new news${info("The day's first full scan reads and scores everything. Later scans the same day only ask the AI about categories with new headlines (or a release that just came out); the others keep their score. Much faster. Off = every scan re-scores everything")}</span></span>
+        <input type="checkbox" data-set="incremental_scans" ${s.incremental_scans ? "checked" : ""}></label>
       <label class="set-row"><span>Scheduled full scan on trading days</span>
         <input type="checkbox" data-set="auto_scan_enabled" ${s.auto_scan_enabled ? "checked" : ""}></label>
       <label class="set-row"><span><span>Scheduled scan time (${esc(tzAbbr())})${info("The day's first scheduled scan")}</span></span>

@@ -422,7 +422,10 @@ async def _scan_work(trigger: str) -> None:
             try:
                 sched = asyncio.create_task(schedule())
                 children.append(sched)
-                brief = await run_scan(context(), progress, sched)
+                from .news_agent import build_on
+
+                prev = build_on(latest_brief(), datetime.now(ET)) if user_settings.get()["incremental_scans"] else None
+                brief = await run_scan(context(), progress, sched, prev)
             finally:
                 if not market.done():
                     market.cancel()
@@ -432,6 +435,7 @@ async def _scan_work(trigger: str) -> None:
             except Exception:
                 pass
             scan_state["timing"] = brief.get("timing")
+            scan_state["incremental"] = brief.get("incremental")
             scan_state["message"] = "Forecasting today's close"
             try:
                 day_forecast = await make_day_forecast(brief, tech)
