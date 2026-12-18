@@ -119,6 +119,7 @@ TECH_PARTS = {  # the technical score's parts, as the learning and Score History
     "short_term": "Short-term (EMA 9/21, 5-day)",
     "support_resistance": "Support / resistance",
     "volatility": "Volatility (VIX)",
+    "breadth": "Leadership & breadth",
 }
 
 
@@ -134,6 +135,9 @@ def label_for(score: float) -> str:
     return "Strong Bearish"
 
 
+BREADTH_WEIGHT = 0.15  # Leadership & breadth's starting share of the 120 Sessions score (the learning tunes it)
+
+
 # The three chart views, each scored on its own bars with the same five parts. The 120-session view is
 # the original daily score (used in the overall day score and the learning); 1 Day and 1 Week score the
 # 5-minute and 15-minute bars the matching charts show.
@@ -145,13 +149,17 @@ FRAMES = {
 
 
 def analyze(df: pd.DataFrame, vix: pd.DataFrame | None = None, frame: str = "120",
-            context: dict | None = None) -> TechnicalReport:
+            context: dict | None = None, breadth: dict | None = None) -> TechnicalReport:
     """Score SPY's technical posture from OHLCV bars (needs ~200+ bars for full detail).
 
     `frame` picks the bar size ("120" daily, "5d" 15-minute, "1d" 5-minute). For the intraday frames,
     `context` supplies what a single bar can't: prev_close (for the day's change), ref_high/low/close and
     ref_name (the prior session or week, for the prior-range rule and pivots) and ext_high/low and
-    ext_name (the period's extremes, in place of the 52-week high/low)."""
+    ext_name (the period's extremes, in place of the 52-week high/low).
+
+    `breadth` (breadth.fetch()'s readings) adds the sixth part, Leadership & breadth: the biggest SPY
+    stocks, the equal-weight S&P 500 and the 2-year yield. None leaves the part out (the intraday charts);
+    {} keeps it with weight 0 (no data)."""
     fr = FRAMES[frame]
     intraday = frame != "120"
     if len(df) < 30:
@@ -399,6 +407,18 @@ def analyze(df: pd.DataFrame, vix: pd.DataFrame | None = None, frame: str = "120
         Component("Volatility (VIX)", round(vol_score, 1), 0.15 if vix_level is not None else 0.0, vol_detail,
                   "volatility", vol_why),
     ]
+    if breadth is not None:
+        from .breadth import score as breadth_score
+
+        b_score, b_detail, b_why = breadth_score(breadth, change_pct)
+        if b_score is not None:  # the other five make room for it: weights still add up to 100%
+            for c in components:
+                c.weight = round(c.weight * (1 - BREADTH_WEIGHT), 4)
+        components.append(Component("Leadership & breadth", b_score or 0.0,
+                                    BREADTH_WEIGHT if b_score is not None else 0.0, b_detail, "breadth", b_why))
+        if b_score is not None and abs(b_score) >= 50:
+            sig(f"Leadership & breadth {'strong' if b_score > 0 else 'weak'} ({b_score:+.0f}): {b_detail}",
+                "bullish" if b_score > 0 else "bearish")
     total_w = sum(c.weight for c in components)
     score = round(_clamp(sum(c.score * c.weight for c in components) / total_w), 1)
 
