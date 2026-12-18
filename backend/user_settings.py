@@ -141,9 +141,9 @@ def update(changes: dict) -> dict:
             raise ValueError(f"the full scan repeat must be one of {REPEAT_CHOICES} minutes")
         v["auto_scan_repeat_minutes"] = n
     if "notify_topic" in changes:
-        from .notify import topic_problem
+        from .notify import normalize_topic, topic_problem
 
-        t = str(changes["notify_topic"] or "").strip()
+        t = normalize_topic(str(changes["notify_topic"] or ""))
         if t and topic_problem(t):
             raise ValueError(topic_problem(t))
         v["notify_topic"] = t

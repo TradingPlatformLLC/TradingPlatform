@@ -1618,11 +1618,12 @@ function settingsHtml() {
       <h4>Phone notifications</h4>
       <div class="muted small">Get the scores on your phone with the free <b>ntfy</b> app (App Store / Google Play, no account).
         In the app tap <b>+</b>, subscribe to the topic name below, then press <b>Send test</b>. Anyone who knows the name can read it, so keep it private.</div>
-      <label class="set-row"><span>Topic name<small>Empty = off. Not a phone number: a private name your phone subscribes to</small></span>
+      <label class="set-row"><span>Topic name<small>Just the name, without “ntfy.sh/”. Not a phone number. Empty = off</small></span>
         <input type="text" data-set="notify_topic" value="${esc(s.notify_topic || "")}" placeholder="e.g. spydesk-k7q2m9xw4t" spellcheck="false" autocomplete="off" maxlength="64"></label>
       <div class="set-buttons">
         <button type="button" class="btn" data-notify="new">Make one up</button>
         <button type="button" class="btn" data-notify="test">Send test</button></div>
+      <div id="notifyNote" class="small" aria-live="polite"></div>
       <label class="set-row"><span>When to send</span>
         <select data-set="notify_when" ${s.notify_topic ? "" : "disabled"}>${Object.entries(s.notify_choices || {}).map(([v, l]) => opt(v, l, s.notify_when)).join("")}</select></label>
       ${s.notify_status?.error ? `<div class="bear-text small">Last notification failed: ${esc(s.notify_status.error)}</div>`
@@ -1677,6 +1678,11 @@ $("modalBody").addEventListener("change", async (ev) => {
     if (key === "notify_topic") {  // not re-drawn: a "Send test" click may be on its way
       const sel = $("modalBody").querySelector('[data-set="notify_when"]');
       if (sel) sel.disabled = !settingsData.notify_topic;
+      if (settingsData.notify_topic && settingsData.notify_topic !== value.trim()) {  // e.g. "ntfy.sh/Name" typed
+        el.value = settingsData.notify_topic;
+        notifyNote(`Kept just the topic name: <b>${esc(settingsData.notify_topic)}</b> (the “ntfy.sh/” part isn't needed).
+          In the ntfy app, subscribe to <b>${esc(settingsData.notify_topic)}</b>.`, "bull");
+      }
     }
     if (timeChanged) rerenderTimes();
     if (key === "trade_style" || key === "grade_after_close_minutes") { loadDashboard(); if (state.hist) loadHistory(); }
@@ -1686,33 +1692,48 @@ $("modalBody").addEventListener("change", async (ev) => {
   } catch (e) {
     $("setStatus").textContent = `Couldn't save: ${e.message}`;
     $("setStatus").className = "set-status bear-text small";
+    if (key === "notify_topic") notifyNote(esc(e.message), "bear");
   }
 });
 $("settingsBtn").onclick = () => openSettings($("settingsBtn"));
+function notifyNote(html, tone = "muted") {  // messages about phone notifications, right under their buttons
+  const el = $("notifyNote");
+  if (!el) return;
+  el.innerHTML = html;
+  el.className = `small notify-note ${tone === "muted" ? "muted" : `${tone}-text`}`;
+}
 $("modalBody").addEventListener("click", async (ev) => {
   const b = ev.target.closest("[data-notify]");
   if (!b) return;
   const input = $("modalBody").querySelector('[data-set="notify_topic"]');
   const status = $("setStatus");
   if (b.dataset.notify === "new") {
-    const { topic } = await api("/api/notify/new-topic");
-    input.value = topic;
-    input.dispatchEvent(new Event("change", { bubbles: true }));  // saves it
+    try {
+      const { topic } = await api("/api/notify/new-topic");
+      settingsData = await api("/api/settings", { method: "PUT", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ notify_topic: topic }) });
+      input.value = topic;
+      const sel = $("modalBody").querySelector('[data-set="notify_when"]');
+      if (sel) sel.disabled = false;
+      status.textContent = "Saved ✓";
+      status.className = "set-status bull-text small";
+      notifyNote(`New topic name saved: <b class="topic-name">${esc(topic)}</b><br>
+        On your phone, open the ntfy app, tap <b>+</b> and enter <b>${esc(topic)}</b> as the topic name, exactly as
+        written (leave “Use another server” off). Then click <b>Send test</b> here.`, "bull");
+    } catch (e) { notifyNote(esc(e.message), "bear"); }
     return;
   }
   b.disabled = true;
-  status.textContent = "Sending a test notification…";
-  status.className = "set-status muted small";
+  notifyNote("Sending a test notification…", "muted");
   try {
     const r = await api("/api/notify/test", { method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ topic: input.value.trim() }) });
-    status.innerHTML = `Test sent ✓ – ntfy received it. Not on your phone? In the ntfy app the subscription must be exactly
-      <b>${esc(input.value.trim())}</b> (capitals count), and notifications for ntfy must be allowed in the phone's settings.
-      You can also open <a href="${esc(r.url)}" target="_blank" rel="noopener noreferrer">${esc(r.url)}</a> on the phone: the test shows there too.`;
-    status.className = "set-status bull-text small";
+    const name = r.url.split("/").pop();
+    notifyNote(`Test sent ✓ – ntfy received it. Not on your phone? In the ntfy app the subscription must be exactly
+      <b>${esc(name)}</b> (capitals count), and notifications for ntfy must be allowed in the phone's settings.
+      You can also open <a href="${esc(r.url)}" target="_blank" rel="noopener noreferrer">${esc(r.url)}</a> on the phone: the test shows there too.`, "bull");
   } catch (e) {
-    status.textContent = e.message;
-    status.className = "set-status bear-text small";
+    notifyNote(esc(e.message), "bear");
   } finally { b.disabled = false; }
 });
 

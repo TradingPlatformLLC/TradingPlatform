@@ -831,7 +831,7 @@ def _settings_out(values: dict) -> dict:
 @app.post("/api/notify/test")
 async def notify_test(body: dict | None = None):
     """Send a test notification (with today's scores) to the topic in Settings, or the one given."""
-    topic = str((body or {}).get("topic") or user_settings.get()["notify_topic"]).strip()
+    topic = notify.normalize_topic(str((body or {}).get("topic") or user_settings.get()["notify_topic"]))
     if not topic:
         raise HTTPException(400, "Enter a topic name first, or click Make one up.")
     if notify.topic_problem(topic):

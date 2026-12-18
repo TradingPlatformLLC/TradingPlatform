@@ -449,3 +449,5 @@ table.kv td:last-child { text-align: right; }
 .cal-coverage.stale { color: var(--warn); }
 .set-buttons { display: flex; justify-content: flex-end; gap: 6px; margin: 2px 0 8px; }
 .set-row input[type="text"] { width: 220px; font: inherit; padding: 4px 6px; background: var(--surface-2); color: inherit; border: 1px solid var(--border); border-radius: 6px; }
+.notify-note { margin: 0 0 8px; line-height: 1.5; }
+.notify-note .topic-name { font-size: 14px; user-select: all; }

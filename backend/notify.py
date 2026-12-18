@@ -42,6 +42,16 @@ STATE_KEY = "notify_state"
 ARROW = {"up": "▲", "down": "▼", "flat": "■"}
 
 
+def normalize_topic(raw: str) -> str:
+    """Just the topic name, from whatever was typed: "ntfy.sh/MyTopic", "https://ntfy.sh/MyTopic/" or
+    the ntfy app's share link all become "MyTopic"."""
+    t = (raw or "").strip()
+    t = re.sub(r"^[a-z]+://", "", t, flags=re.I).strip("/ ")
+    if "/" in t:
+        t = t.rsplit("/", 1)[1]
+    return t.strip()
+
+
 def topic_problem(topic: str) -> str | None:
     """Why a topic name won't work, in plain words (None if it's fine)."""
     t = (topic or "").strip()
@@ -64,6 +74,7 @@ def new_topic() -> str:
 
 def send(topic: str, title: str, message: str, tags: str = "", priority: int = 3) -> None:
     """Post one notification. Raises on failure (no internet, ntfy down, bad topic)."""
+    topic = normalize_topic(topic)
     problem = topic_problem(topic)
     if problem:
         raise ValueError(problem)
