@@ -1602,8 +1602,12 @@ function settingsHtml() {
         <input type="checkbox" data-set="scan_on_start" ${s.scan_on_start ? "checked" : ""}></label>
       <label class="set-row"><span>Scheduled full scan on trading days</span>
         <input type="checkbox" data-set="auto_scan_enabled" ${s.auto_scan_enabled ? "checked" : ""}></label>
-      <label class="set-row"><span>Scheduled scan time (${esc(tzAbbr())})</span>
+      <label class="set-row"><span>Scheduled scan time (${esc(tzAbbr())})<small>The day's first scheduled scan</small></span>
         <input type="time" data-set="auto_scan_time_local" value="${esc(s.auto_scan_time_local)}" ${s.auto_scan_enabled ? "" : "disabled"}></label>
+      <label class="set-row"><span>Repeat the full scan<small>After the first one, until the close. Each scan takes a few minutes and keeps the graphics card busy; Score History keeps the day's first scan</small></span>
+        <select data-set="auto_scan_repeat_minutes" ${s.auto_scan_enabled ? "" : "disabled"}>${(s.repeat_choices || [0]).map((n) => opt(n,
+          !n ? "No – once a day" : n < 60 ? `Every ${n} min` : n === 60 ? "Every hour" : `Every ${n / 60} hours`, s.auto_scan_repeat_minutes)).join("")}</select></label>
+      <div class="muted small">${s.next_auto_scan ? `Next scheduled full scan: ${esc(nextScanText(s.next_auto_scan))}` : "No scheduled full scan."}</div>
       <label class="set-row"><span>Final grade<small>When the day's prediction is graded against the close and the model learns. Runs on its own; if the program is off then, as soon as it starts</small></span>
         <select data-set="grade_after_close_minutes">${(s.grade_choices || []).map((c) => opt(c.minutes,
           `${hhmmText(c.local)} ${tzAbbr()} (${c.minutes < 60 ? `${c.minutes} min` : `${c.minutes / 60} h`} after the close)`, s.grade_after_close_minutes)).join("")}</select></label>
@@ -1611,11 +1615,30 @@ function settingsHtml() {
         <select data-set="quick_update_minutes">${s.quick_choices.map((n) => opt(n, n ? `Every ${n} min` : "Off", s.quick_update_minutes)).join("")}</select></label>
     </div>
     <div class="set-group">
+      <h4>Phone notifications</h4>
+      <div class="muted small">Get the scores on your phone with the free <b>ntfy</b> app (App Store / Google Play, no account).
+        In the app tap <b>+</b>, subscribe to the topic name below, then press <b>Send test</b>. Anyone who knows the name can read it, so keep it private.</div>
+      <label class="set-row"><span>Topic name<small>Empty = off. Not a phone number: a private name your phone subscribes to</small></span>
+        <input type="text" data-set="notify_topic" value="${esc(s.notify_topic || "")}" placeholder="e.g. spydesk-k7q2m9xw4t" spellcheck="false" autocomplete="off" maxlength="64"></label>
+      <div class="set-buttons">
+        <button type="button" class="btn" data-notify="new">Make one up</button>
+        <button type="button" class="btn" data-notify="test">Send test</button></div>
+      <label class="set-row"><span>When to send</span>
+        <select data-set="notify_when" ${s.notify_topic ? "" : "disabled"}>${Object.entries(s.notify_choices || {}).map(([v, l]) => opt(v, l, s.notify_when)).join("")}</select></label>
+      ${s.notify_status?.error ? `<div class="bear-text small">Last notification failed: ${esc(s.notify_status.error)}</div>`
+        : s.notify_status?.last_sent ? `<div class="muted small">Last sent ${esc(fmtDateTime(s.notify_status.last_sent))}: ${esc(s.notify_status.last_title)}</div>` : ""}
+    </div>
+    <div class="set-group">
       <h4>AI</h4>
       <label class="set-row"><span>Thinking mode<small>More careful scoring, slower full scans</small></span>
         <input type="checkbox" data-set="ai_thinking" ${s.ai_thinking ? "checked" : ""}></label>
     </div>
     <div class="set-status muted small" id="setStatus" aria-live="polite">Changes save automatically.</div>`;
+}
+
+function nextScanText(when) {
+  const d = new Date(when), today = dayIn(prefs.timezone), day = dayIn(prefs.timezone, when);
+  return `${day === today ? "today" : d.toLocaleDateString("en-US", { timeZone: prefs.timezone, weekday: "short", month: "short", day: "numeric" })} at ${fmtTime(when)}`;
 }
 
 function openSettings(anchor) {
@@ -1637,7 +1660,7 @@ $("modalBody").addEventListener("change", async (ev) => {
   if (!el) return;
   const key = el.dataset.set;
   const value = el.type === "checkbox" ? el.checked
-    : key === "quick_update_minutes" || key === "grade_after_close_minutes" ? Number(el.value) : el.value;
+    : ["quick_update_minutes", "grade_after_close_minutes", "auto_scan_repeat_minutes"].includes(key) ? Number(el.value) : el.value;
   if (key === "auto_scan_time_local" && !value) return;  // half-typed time
   const status = $("setStatus");
   status.textContent = "Saving…";
@@ -1646,10 +1669,14 @@ $("modalBody").addEventListener("change", async (ev) => {
       body: JSON.stringify({ [key]: value }) });
     const timeChanged = settingsData.timezone !== prefs.timezone || settingsData.clock !== prefs.clock;
     Object.assign(prefs, { timezone: settingsData.timezone, clock: settingsData.clock });
-    if (timeChanged || key === "auto_scan_enabled") {
+    if (timeChanged || ["auto_scan_enabled", "auto_scan_repeat_minutes", "auto_scan_time_local"].includes(key)) {
       const focusKey = key;
       $("modalBody").innerHTML = settingsHtml();  // labels inside the bubble show times too
       $("modalBody").querySelector(`[data-set="${focusKey}"]`)?.focus();
+    }
+    if (key === "notify_topic") {  // not re-drawn: a "Send test" click may be on its way
+      const sel = $("modalBody").querySelector('[data-set="notify_when"]');
+      if (sel) sel.disabled = !settingsData.notify_topic;
     }
     if (timeChanged) rerenderTimes();
     if (key === "trade_style" || key === "grade_after_close_minutes") { loadDashboard(); if (state.hist) loadHistory(); }
@@ -1662,6 +1689,30 @@ $("modalBody").addEventListener("change", async (ev) => {
   }
 });
 $("settingsBtn").onclick = () => openSettings($("settingsBtn"));
+$("modalBody").addEventListener("click", async (ev) => {
+  const b = ev.target.closest("[data-notify]");
+  if (!b) return;
+  const input = $("modalBody").querySelector('[data-set="notify_topic"]');
+  const status = $("setStatus");
+  if (b.dataset.notify === "new") {
+    const { topic } = await api("/api/notify/new-topic");
+    input.value = topic;
+    input.dispatchEvent(new Event("change", { bubbles: true }));  // saves it
+    return;
+  }
+  b.disabled = true;
+  status.textContent = "Sending a test notification…";
+  status.className = "set-status muted small";
+  try {
+    await api("/api/notify/test", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ topic: input.value.trim() }) });
+    status.textContent = "Test sent ✓ – it should be on your phone in a few seconds.";
+    status.className = "set-status bull-text small";
+  } catch (e) {
+    status.textContent = e.message;
+    status.className = "set-status bear-text small";
+  } finally { b.disabled = false; }
+});
 
 /* ---------------- boot ---------------- */
 /* The program can start work on its own (the start-up scan, the scheduled scan, timed quick updates),

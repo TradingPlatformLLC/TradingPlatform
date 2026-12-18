@@ -1,0 +1,128 @@
+"""Phone notifications of the scan's scores through ntfy (https://ntfy.sh, free, no account).
+
+The phone runs the free ntfy app and subscribes to a private topic name (Settings, "Phone
+notifications"); the app posts a short message to that topic after a full scan:
+
+    SPY +34 Bullish
+    News +40 · Charts +25 · confirmed
+    Close forecast: ▲ +0.42% → 683.12 (680.50–686.00) · 62% chance up
+    Options: Bullish – lean long: bull put spreads or modest call positions...
+    Today: 7:30 AM CST CPI m/m (forecast 0.3%) · 1:00 PM CST FOMC rate decision
+    Expected move to Dec 18 expiry: ±$5.10 (±0.75%)
+
+Anyone who knows a topic name can read it, so the name should be long and random (Settings makes
+one up). When to send (Settings): after the day's first full scan (the one Score History saves), also
+after later scans when the day score moves 20+ points or changes label, or after every full scan.
+"""
+
+from __future__ import annotations
+
+import logging
+import re
+import secrets
+import string
+import urllib.request
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
+from . import storage
+from .config import settings
+
+log = logging.getLogger(__name__)
+ET = ZoneInfo("America/New_York")
+
+TOPIC_RE = re.compile(r"^[A-Za-z0-9_-]{6,64}$")
+WHEN = {
+    "first": "After the morning scan (the day's first full scan)",
+    "changes": "Morning scan, plus later scans when the score moves 20+ points",
+    "every": "After every full scan",
+}
+BIG_CHANGE = 20
+STATE_KEY = "notify_state"
+ARROW = {"up": "▲", "down": "▼", "flat": "■"}
+
+
+def new_topic() -> str:
+    """A private topic name: hard to guess, easy to type into the phone app."""
+    return "spydesk-" + "".join(secrets.choice(string.ascii_lowercase + string.digits) for _ in range(12))
+
+
+def send(topic: str, title: str, message: str, tags: str = "", priority: int = 3) -> None:
+    """Post one notification. Raises on failure (no internet, ntfy down, bad topic)."""
+    if not TOPIC_RE.match(topic or ""):
+        raise ValueError("the topic name must be 6-64 letters, numbers, - or _")
+    req = urllib.request.Request(f"{settings.ntfy_server.rstrip('/')}/{topic}", data=message.encode("utf-8"),
+                                 method="POST", headers={"Title": _ascii(title), "Priority": str(priority),
+                                                         "User-Agent": "spy-options-desk/1.0",
+                                                         **({"Tags": tags} if tags else {})})
+    with urllib.request.urlopen(req, timeout=15) as resp:
+        resp.read()
+
+
+def _ascii(text: str) -> str:
+    """HTTP headers only take plain characters (the message itself can hold any)."""
+    return text.replace("–", "-").replace("→", "->").encode("ascii", "replace").decode()
+
+
+def _signed(x) -> str:
+    return f"{x:+.0f}"
+
+
+def _local_time(time_et: str, date_iso: str, tz: ZoneInfo) -> str:
+    """'8:30 AM ET' on a date -> '7:30 AM CST' in the chosen time zone."""
+    m = re.match(r"(\d{1,2}):(\d{2})\s*([AP]M)", time_et or "", re.I)
+    if not m:
+        return time_et or ""
+    h = int(m.group(1)) % 12 + (12 if m.group(3).upper() == "PM" else 0)
+    t = datetime.fromisoformat(date_iso).replace(hour=h, minute=int(m.group(2)), tzinfo=ET).astimezone(tz)
+    return t.strftime("%I:%M %p").lstrip("0") + " " + t.tzname()
+
+
+def compose(dash: dict, tz_name: str = "America/New_York", label: str = "Morning scan") -> tuple[str, str, str]:
+    """(title, message, tags) from the dashboard data after a scan."""
+    tz = ZoneInfo(tz_name)
+    o, bias = dash["overall"], dash.get("bias") or {}
+    title = f"SPY {_signed(o['score'])} {o['label']} – {label}"
+    align = (o.get("alignment") or {}).get("status", "")
+    lines = [f"News {_signed(o['news_score'])} · Charts {_signed(o['technical_score'])}" + (f" · {align}" if align else "")]
+    fc = (dash.get("saved_prediction") or {}).get("forecast")
+    if fc and fc.get("close"):
+        rng = fc.get("range") or []
+        lines.append(f"Close forecast: {ARROW.get(fc.get('direction'), '')} {fc['change_pct']:+.2f}% → {fc['close']:.2f}"
+                     + (f" ({rng[0]:.2f}–{rng[1]:.2f})" if len(rng) == 2 else "")
+                     + (f" · {fc['prob_up']}% chance up" if fc.get("prob_up") is not None else ""))
+    if bias.get("bias"):
+        lines.append(f"Options: {bias['bias']} – {bias.get('idea', '')}")
+    for c in (bias.get("cautions") or [])[:2]:
+        lines.append(f"⚠ {c}")
+    events = [e for e in dash.get("events_today") or [] if e.get("importance") in ("high", "medium")
+              and e.get("category") != "holiday"]
+    if events:
+        lines.append("Today: " + " · ".join(
+            f"{_local_time(e.get('time_et', ''), e['date'], tz) + ' ' if e.get('time_et') else ''}{e['title']}"
+            + (f" (forecast {e['forecast']})" if e.get("forecast") else "") for e in events[:5]))
+    s = (dash.get("technicals") or {}).get("straddle")
+    if s and s.get("move"):
+        lines.append(f"Expected move to the {datetime.fromisoformat(s['expiry']):%b %d} expiry: "
+                     f"±${s['move']:.2f} (±{s['move_pct']:.2f}%)")
+    lines.append("Decision support only, not financial advice.")
+    tags = "chart_with_upwards_trend" if o["score"] >= 20 else "chart_with_downwards_trend" if o["score"] <= -20 \
+        else "left_right_arrow"
+    return title, "\n".join(lines), tags
+
+
+def should_send(when: str, first_of_day: bool, score: float, label: str, today: str) -> bool:
+    """Whether this finished scan gets a notification, given what was last sent today."""
+    last = storage.load(STATE_KEY) or {}
+    sent_today = last.get("date") == today
+    if when == "every":
+        return True
+    if first_of_day and not sent_today:
+        return True
+    if when == "changes" and sent_today:
+        return abs(score - last.get("score", 0)) >= BIG_CHANGE or label != last.get("label")
+    return False
+
+
+def remember(score: float, label: str, today: str) -> None:
+    storage.save(STATE_KEY, {"date": today, "score": score, "label": label, "sent_at": datetime.now(ET).isoformat()})

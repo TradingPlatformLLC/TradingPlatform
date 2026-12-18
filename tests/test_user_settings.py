@@ -51,7 +51,7 @@ def test_auto_scan_follows_settings():
     wed_847 = datetime(2026, 12, 16, 8, 47, tzinfo=ET)
     assert main.auto_scan_due(wed_847, cfg, None)
     assert not main.auto_scan_due(datetime(2026, 12, 16, 8, 40, tzinfo=ET), cfg, None)
-    assert not main.auto_scan_due(wed_847, cfg, wed_847.date())                      # already ran today
+    assert not main.auto_scan_due(wed_847, cfg, wed_847)                             # already ran today
     assert not main.auto_scan_due(wed_847, {**cfg, "auto_scan_enabled": False}, None)
     assert not main.auto_scan_due(datetime(2026, 12, 19, 9, 0, tzinfo=ET), cfg, None)  # Saturday
 
@@ -129,3 +129,33 @@ def test_final_grade_checks_and_scores_late_news_before_grading(monkeypatch):
     monkeypatch.setattr(main, "grade_predictions", lambda fresh=False: order.append("grade") or 1)
     assert asyncio.run(main.run_final_grade()) == 1
     assert order == ["check", "log", "score", ("save", "2026-12-15", -80), "grade"]
+
+
+def test_scheduled_scan_repeats_until_the_close():
+    cfg = {**user_settings.get(), "auto_scan_enabled": True, "auto_scan_time_et": "08:45", "auto_scan_repeat_minutes": 60}
+    first = datetime(2026, 12, 16, 8, 45, tzinfo=ET)
+    assert not main.auto_scan_due(datetime(2026, 12, 16, 9, 30, tzinfo=ET), cfg, first)
+    assert main.auto_scan_due(datetime(2026, 12, 16, 9, 45, tzinfo=ET), cfg, first)
+    assert not main.auto_scan_due(datetime(2026, 12, 16, 16, 5, tzinfo=ET), cfg, first)     # after the close
+    assert not main.auto_scan_due(datetime(2026, 12, 24, 13, 10, tzinfo=ET), cfg,           # half day: 1 PM close
+                                  datetime(2026, 12, 24, 11, 0, tzinfo=ET))
+    assert main.auto_scan_due(datetime(2026, 12, 17, 8, 50, tzinfo=ET), cfg, first)        # next day's first
+    once = {**cfg, "auto_scan_repeat_minutes": 0}
+    assert not main.auto_scan_due(datetime(2026, 12, 16, 14, 0, tzinfo=ET), once, first)
+
+
+def test_next_scheduled_scan():
+    cfg = {**user_settings.get(), "auto_scan_enabled": True, "auto_scan_time_et": "08:45", "auto_scan_repeat_minutes": 120}
+    wed = lambda h, m: datetime(2026, 12, 16, h, m, tzinfo=ET)  # noqa: E731
+    assert main.next_auto_scan(wed(7, 0), cfg, None) == wed(8, 45)
+    assert main.next_auto_scan(wed(9, 0), cfg, wed(8, 45)) == wed(10, 45)
+    assert main.next_auto_scan(wed(15, 0), cfg, wed(14, 45)) == datetime(2026, 12, 17, 8, 45, tzinfo=ET)  # 16:45 is after the close
+    assert main.next_auto_scan(datetime(2026, 12, 18, 17, 0, tzinfo=ET), cfg, None) == \
+        datetime(2026, 12, 21, 8, 45, tzinfo=ET)                                                         # Friday evening -> Monday
+    assert main.next_auto_scan(wed(9, 0), {**cfg, "auto_scan_enabled": False}, None) is None
+
+
+def test_repeat_setting_is_validated():
+    assert user_settings.update({"auto_scan_repeat_minutes": 90})["auto_scan_repeat_minutes"] == 90
+    with pytest.raises(ValueError):
+        user_settings.update({"auto_scan_repeat_minutes": 7})

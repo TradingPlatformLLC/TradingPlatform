@@ -61,6 +61,8 @@ class Settings:
     # Between full scans, a quick update (no AI) refreshes SPY, the calendar, grading and a headline
     # check every this many minutes. 0 turns the automatic quick update off.
     quick_update_minutes: float = max(0.0, _float("QUICK_UPDATE_MINUTES", 15))
+    # Phone notifications (notify.py): the ntfy server. The free public one works; set your own if you run one.
+    ntfy_server: str = os.environ.get("NTFY_SERVER", "https://ntfy.sh").strip() or "https://ntfy.sh"
     ticker: str = "SPY"  # this platform only trades SPY options
 
 

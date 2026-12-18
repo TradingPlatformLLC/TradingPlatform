@@ -1,0 +1,123 @@
+"""Phone notifications through ntfy: the message, when it's sent, and the Settings."""
+
+import asyncio
+
+import pytest
+from fastapi.testclient import TestClient
+
+from backend import main, notify, storage, user_settings
+
+
+@pytest.fixture(autouse=True)
+def tmp_store(tmp_path, monkeypatch):
+    monkeypatch.setattr(storage, "DATA_DIR", tmp_path)
+    main.notify_state.update(last_sent=None, last_title=None, error=None)
+
+
+DASH = {
+    "overall": {"score": 34.2, "label": "Bullish", "news_score": 40.1, "technical_score": 25.4,
+                "alignment": {"status": "confirmed"}},
+    "bias": {"bias": "Bullish", "idea": "Lean long: bull put spreads.",
+             "cautions": ["High-impact event today – expect volatility around the release."]},
+    "saved_prediction": {"forecast": {"direction": "up", "change_pct": 0.42, "close": 683.12,
+                                      "range": [680.5, 686.0], "prob_up": 62}},
+    "events_today": [{"date": "2026-12-17", "time_et": "8:30 AM ET", "title": "CPI m/m", "importance": "high",
+                      "forecast": "0.3%"},
+                     {"date": "2026-12-17", "time_et": "9:00 AM ET", "title": "FOMC Member Bowman Speaks",
+                      "importance": "low"}],
+    "technicals": {"straddle": {"expiry": "2026-12-18", "move": 5.1, "move_pct": 0.75}},
+}
+
+
+def test_message_has_the_scores_in_the_users_time_zone():
+    title, msg, tags = notify.compose(DASH, "America/Chicago")
+    assert title == "SPY +34 Bullish – Morning scan"
+    assert "News +40 · Charts +25 · confirmed" in msg
+    assert "Close forecast: ▲ +0.42% → 683.12 (680.50–686.00) · 62% chance up" in msg
+    assert "Options: Bullish – Lean long" in msg and "⚠ High-impact event" in msg
+    assert "Today: 7:30 AM CST CPI m/m (forecast 0.3%)" in msg and "Bowman" not in msg   # low impact left out
+    assert "Expected move to the Dec 18 expiry: ±$5.10 (±0.75%)" in msg
+    assert tags == "chart_with_upwards_trend"
+
+
+def test_send_posts_to_the_topic(monkeypatch):
+    seen = {}
+
+    class Resp:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def read(self):
+            return b"{}"
+
+    def fake_urlopen(req, timeout):
+        seen.update(url=req.full_url, body=req.data.decode(), headers=dict(req.headers))
+        return Resp()
+    monkeypatch.setattr(notify.urllib.request, "urlopen", fake_urlopen)
+    notify.send("spydesk-abc123", "SPY +34 Bullish – Morning scan", "Close forecast: ▲ +0.42% → 683.12")
+    assert seen["url"] == "https://ntfy.sh/spydesk-abc123"
+    assert seen["headers"]["Title"] == "SPY +34 Bullish - Morning scan"   # headers are plain text
+    assert "▲" in seen["body"]
+    with pytest.raises(ValueError):
+        notify.send("bad topic!", "t", "m")
+
+
+@pytest.mark.parametrize("when, first, score, label, expect", [
+    ("first", True, 30, "Bullish", True),
+    ("first", False, 80, "Strong Bullish", False),     # later scans: only the morning one
+    ("changes", False, 45, "Bullish", False),          # +11 since the morning: not enough
+    ("changes", False, 55, "Bullish", True),           # +21
+    ("changes", False, 15, "Neutral", True),           # label changed
+    ("every", False, 34, "Bullish", True),
+])
+def test_when_to_send(when, first, score, label, expect):
+    notify.remember(34, "Bullish", "2026-12-17")
+    if first:
+        storage.save(notify.STATE_KEY, {})            # nothing sent yet today
+    assert notify.should_send(when, first, score, label, "2026-12-17") is expect
+
+
+def test_after_a_scan_the_morning_notification_is_sent_once(monkeypatch):
+    sent = []
+    monkeypatch.setattr(main, "build_dashboard", lambda: DASH)
+    monkeypatch.setattr(notify, "send", lambda topic, title, msg, tags="", priority=3: sent.append((topic, title)))
+    user_settings.update({"notify_topic": "spydesk-abc123", "notify_when": "first"})
+    assert asyncio.run(main.notify_after_scan({"target_date": "x"}))          # the day's first (saved) scan
+    assert not asyncio.run(main.notify_after_scan({"kept": True}))            # a later scan
+    assert sent == [("spydesk-abc123", "SPY +34 Bullish – Morning scan")]
+    assert main.notify_state["last_title"].startswith("SPY +34")
+
+
+def test_a_failed_notification_doesnt_break_anything(monkeypatch):
+    monkeypatch.setattr(main, "build_dashboard", lambda: DASH)
+
+    def offline(*a, **k):
+        raise OSError("no internet")
+    monkeypatch.setattr(notify, "send", offline)
+    user_settings.update({"notify_topic": "spydesk-abc123"})
+    assert asyncio.run(main.notify_after_scan({"target_date": "x"})) is False
+    assert "no internet" in main.notify_state["error"]
+
+
+def test_no_topic_no_notification(monkeypatch):
+    monkeypatch.setattr(main, "build_dashboard", lambda: pytest.fail("not needed"))
+    assert asyncio.run(main.notify_after_scan({})) is False
+
+
+def test_settings_and_test_button(monkeypatch):
+    c = TestClient(main.app)
+    assert c.put("/api/settings", json={"notify_topic": "my phone"}).status_code == 400
+    assert c.put("/api/settings", json={"notify_when": "hourly"}).status_code == 400
+    topic = c.get("/api/notify/new-topic").json()["topic"]
+    assert notify.TOPIC_RE.match(topic) and len(topic) >= 16
+    body = c.put("/api/settings", json={"notify_topic": topic}).json()
+    assert body["notify_topic"] == topic and "every" in body["notify_choices"]
+    sent = []
+    monkeypatch.setattr(main, "build_dashboard", lambda: DASH)
+    monkeypatch.setattr(notify, "send", lambda topic, title, msg, tags="", priority=3: sent.append(title))
+    assert c.post("/api/notify/test", json={"topic": topic}).json()["sent"]
+    assert sent == ["SPY +34 Bullish – Test"]
+    assert c.post("/api/notify/test", json={"topic": "x"}).status_code == 400
