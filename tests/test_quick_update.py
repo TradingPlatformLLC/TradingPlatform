@@ -87,12 +87,37 @@ def test_startup_runs_full_scan_unless_one_just_ran(app_state, monkeypatch, age_
 
     monkeypatch.setattr(main, "run_scan_job", full)
     monkeypatch.setattr(main, "run_quick_update", quick)
+    monkeypatch.setattr(main.learning, "prediction_blocked", lambda now: None)   # in the session
     monkeypatch.setattr(main, "settings", main.settings.__class__(**{**main.settings.__dict__,
                         "scan_on_start": True, "demo_mode": False, "quick_update_minutes": 0}))
     asyncio.run(main.startup_tasks())
     assert ran == (["full"] if expect_full else ["quick"])
     if not expect_full:
         assert main.scan_state["status"] == "skipped" and "20 min ago" in main.scan_state["message"]
+
+
+@pytest.mark.parametrize("pending,expect", [(True, ["full"]), (False, ["quick"])])
+def test_after_the_close_startup_scans_only_for_a_missing_final_grade(app_state, monkeypatch, pending, expect):
+    storage.save("brief_latest", {"generated_at": (datetime.now(main.ET) - timedelta(hours=5)).isoformat(),
+                                  "categories": []})
+    ran = []
+
+    async def full(trigger="manual"):
+        ran.append("full")
+
+    async def quick():
+        ran.append("quick")
+
+    monkeypatch.setattr(main, "run_scan_job", full)
+    monkeypatch.setattr(main, "run_quick_update", quick)
+    monkeypatch.setattr(main.learning, "prediction_blocked", lambda now: "closed")
+    monkeypatch.setattr(main.learning, "final_grade_pending", lambda now: pending)
+    monkeypatch.setattr(main, "settings", main.settings.__class__(**{**main.settings.__dict__,
+                        "scan_on_start": True, "demo_mode": False, "quick_update_minutes": 0}))
+    asyncio.run(main.startup_tasks())
+    assert ran == expect
+    if not pending:
+        assert main.scan_state["status"] == "skipped" and "market is closed" in main.scan_state["message"]
 
 
 def test_quick_update_runs_while_a_full_scan_is_going(app_state):
