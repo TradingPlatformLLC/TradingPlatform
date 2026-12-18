@@ -282,6 +282,11 @@ packages, creates `.env` and downloads the AI model, which takes several minutes
 starts Ollama if needed, starts the app and opens http://localhost:8000 in your browser. Keep its
 window open while you use the app; close it to stop the app.
 
+**Updating:** download the new ZIP, extract it over the folder (replace the files) and run
+`start.bat`. If an older copy of the app is still running in the background, `start.bat` notices
+(it compares the running app's version with the `VERSION` file) and restarts it, so the update is
+really used. The running version is shown at the top of **Settings**.
+
 **Manual setup (any system):**
 
 1. Install Ollama and download a model (about 5 GB):

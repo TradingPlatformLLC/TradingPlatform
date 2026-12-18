@@ -221,3 +221,21 @@ def test_full_scan_uses_the_schedule(monkeypatch):
     assert by_key["inflation"]["quiet"] and by_key["geopolitics"]["score"] == -30
     assert len(calls) == 8 - sum(1 for c in out["categories"] if c.get("quiet"))
     assert out["schedule"]["problems"] == []
+
+
+def test_old_saved_events_are_filed_by_todays_rules(tmp_path, monkeypatch):
+    monkeypatch.setattr(storage, "DATA_DIR", tmp_path)
+    today = datetime.now(ET).date().isoformat()
+    storage.save("calendar", {"fetched_events": [  # saved by a version that filed it under the Fed
+        {"date": today, "time_et": "8:30 AM ET", "title": "Philly Fed Manufacturing Index", "category": "fed",
+         "importance": "medium", "source": "econ-feed"}]})
+    ev = next(e for e in calendar_service.get_events(1) if e["title"].startswith("Philly"))
+    assert ev["category"] == "economy" and ev["news_category"] == "economy"
+    assert "regional Federal Reserve" in ev["about"]
+
+
+def test_version_endpoint():
+    from fastapi.testclient import TestClient
+
+    r = TestClient(main.app).get("/api/version").json()
+    assert r["app"] == "SPY Options Desk" and r["version"] not in ("", "unknown")

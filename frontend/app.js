@@ -1578,7 +1578,7 @@ function settingsHtml() {
   const opt = (v, label, cur) => `<option value="${esc(v)}" ${String(v) === String(cur) ? "selected" : ""}>${esc(label)}</option>`;
   const marketNow = new Date().toLocaleTimeString("en-US", { timeZone: MARKET_TZ, hour: "numeric", minute: "2-digit", hour12: prefs.clock === "12h" });
   return `
-    <div class="meta"><span>Saved on this computer · kept every time you open the app</span></div>
+    <div class="meta"><span>Saved on this computer · kept every time you open the app</span><span>· Version ${esc(s.app_version || "unknown")}</span></div>
     <h3 id="modalTitle">Settings</h3>
     <div class="set-group">
       <h4>Time</h4>
