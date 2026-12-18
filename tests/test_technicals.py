@@ -64,3 +64,37 @@ def test_swing_levels_split_around_price():
                                          (-30, "Bearish"), (-80, "Strong Bearish")])
 def test_labels(score, label):
     assert label_for(score) == label
+
+
+def test_leadership_and_breadth_part():
+    from backend import breadth
+    from backend.technicals import analyze
+
+    df = _breadth_df()
+    plain = analyze(df)
+    assert "breadth" not in [c.key for c in plain.components]            # intraday charts: not there
+    strong = {"leaders": {s: 1.5 for s in breadth.LEADERS}, "rsp_change_pct": 1.0, "yield_name": "2-year",
+              "yield": 3.9, "yield_change_bp": -8.0}
+    r = analyze(df, breadth=strong)
+    part = next(c for c in r.components if c.key == "breadth")
+    assert part.score == 90 and part.weight == 0.15                        # leaders 45 + RSP 25 + yield 20
+    assert abs(sum(c.weight for c in r.components) - sum(c.weight for c in plain.components) * 0.85 - 0.15) < 1e-3
+    weak = analyze(df, breadth={"leaders": {s: -1.0 for s in breadth.LEADERS}, "rsp_change_pct": -0.8})
+    assert next(c for c in weak.components if c.key == "breadth").score < -40
+    none = analyze(df, breadth={})
+    part = next(c for c in none.components if c.key == "breadth")
+    assert part.weight == 0 and "left out" in part.reasons[0]
+    assert none.score == plain.score                                        # no data: the score is unchanged
+
+
+def test_narrow_rally_costs_points():
+    from backend import breadth
+    s, _, why = breadth.score({"rsp_change_pct": -0.3}, spy_change_pct=0.6)
+    assert s == round(-0.3 * 25 - 10, 1) and any("Narrow rally" in w for w in why)
+    s, _, _ = breadth.score({"yield_change_bp": 10.0}, 0.0)
+    assert s == -25                                                         # rising 2-year yield: a headwind
+
+
+def _breadth_df():
+    from backend.market_data import demo_series
+    return demo_series("SPY", 300, seed=5)

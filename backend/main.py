@@ -17,7 +17,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.responses import HTMLResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import calendar_service, catalyst_schedule, chat, notify, event_results, forecast, volatility, learning, market_data, news_watch, scoring, storage, user_settings
+from . import breadth, calendar_service, catalyst_schedule, chat, notify, event_results, forecast, volatility, learning, market_data, news_watch, scoring, storage, user_settings
 from .config import APP_VERSION, FRONTEND_DIR, settings
 from .demo_data import sample_brief, sample_news_watch
 from .market_calendar import is_trading_day, market_close
@@ -46,7 +46,15 @@ def spy_technicals(force: bool = False) -> dict:
     # what the screen and a scan's prediction see; grading always uses the official daily closes.
     spy, src, provisional = get_daily_now(settings.ticker, force)
     vix, _ = get_daily("^VIX", force)
-    report = analyze(spy, vix).to_dict()
+    lead = None
+    if src != "demo" or settings.demo_mode:
+        try:  # the biggest SPY stocks, the equal-weight S&P 500 and the 2-year yield (breadth.py)
+            lead = breadth.fetch(force)
+        except Exception:
+            log.exception("leadership & breadth failed")
+            lead = {}
+    report = analyze(spy, vix, breadth=lead).to_dict()
+    report["breadth"] = lead
     report["data_source"] = src
     report["provisional"] = provisional
     report["computed_at"] = datetime.now(ET).isoformat()
@@ -144,6 +152,8 @@ def technical_summary(t: dict, model: dict | None = None) -> str:
     lines += _chart_lines("120 Sessions chart (daily bars)", {**t, "score": scores["120"], "label": label_for(scores["120"])},
                           learned, "prior-day")
     lines += volatility.summary_lines(t.get("vol_regime"), t.get("straddle"))
+    if breadth.summary_line(t.get("breadth")):
+        lines.append(breadth.summary_line(t.get("breadth")))
     return "\n".join(lines)
 
 
