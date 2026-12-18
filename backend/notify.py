@@ -3,12 +3,16 @@
 The phone runs the free ntfy app and subscribes to a private topic name (Settings, "Phone
 notifications"); the app posts a short message to that topic after a full scan:
 
-    SPY +34 Bullish
-    News +40 · Charts +25 · confirmed
-    Close forecast: ▲ +0.42% → 683.12 (680.50–686.00) · 62% chance up
+    Thursday, December 17, 2026 · 7:52 AM CST
+    SPY 680.25 (+0.30% from the 678.20 close) · pre-market
+    Expected range by Fri Dec 18 close: 675.15–685.35 (±$5.10, ±0.75%)
+    Day score +34 Bullish · News +40 · Charts +25 · confirmed
+    Today's close forecast: ▲ +0.42% → 683.12 (680.50–686.00) · 62% chance up
     Options: Bullish – lean long: bull put spreads or modest call positions...
     Today: 7:30 AM CST CPI m/m (forecast 0.3%) · 1:00 PM CST FOMC rate decision
-    Expected move to Dec 18 expiry: ±$5.10 (±0.75%)
+
+The expected range is where the options market expects SPY at the close of the expiry that fits the
+trading style in Settings (0DTE today's, 1-2 DTE the next day's, weekly about 5 trading days out).
 
 Anyone who knows a topic name can read it, so the name should be long and random (Settings makes
 one up). When to send (Settings): after the day's first full scan (the one Score History saves), also
@@ -105,17 +109,51 @@ def _local_time(time_et: str, date_iso: str, tz: ZoneInfo) -> str:
     return t.strftime("%I:%M %p").lstrip("0") + " " + t.tzname()
 
 
-def compose(dash: dict, tz_name: str = "America/New_York", label: str = "Morning scan") -> tuple[str, str, str]:
+SESSION_TEXT = {"pre-market": "pre-market", "after-hours": "after hours", "closed": "last close"}
+
+
+def price_line(tech: dict) -> str | None:
+    """'SPY 680.25 (+0.30% from the 678.20 close) · pre-market'"""
+    q = tech.get("quote") or {}
+    price = q.get("price") or tech.get("price")
+    if not price:
+        return None
+    ch = q.get("change_pct") if q.get("price") else tech.get("change_pct")
+    ref = q.get("ref_close") or (round(price / (1 + ch / 100), 2) if ch is not None else None)
+    when = SESSION_TEXT.get(q.get("session"), "")
+    return (f"SPY {price:.2f}" + (f" ({ch:+.2f}% from the {ref:.2f} close)" if ch is not None and ref else "")
+            + (f" · {when}" if when else ""))
+
+
+def range_line(straddle: dict | None, now: datetime) -> str | None:
+    """'Expected range by Fri Dec 18 close: 675.15–685.35 (±$5.10, ±0.75%)': where the options market
+    expects SPY to be at that expiry's close (the at-the-money straddle's price)."""
+    s = straddle or {}
+    if not s.get("move") or not s.get("range"):
+        return None
+    exp = datetime.fromisoformat(s["expiry"]).date()
+    day = f"today's ({exp:%a %b %d})" if exp == now.date() else f"{exp:%a %b %d}"
+    return (f"Expected range by {day} close: {s['range'][0]:.2f}–{s['range'][1]:.2f} "
+            f"(±${s['move']:.2f}, ±{s['move_pct']:.2f}%)")
+
+
+def compose(dash: dict, tz_name: str = "America/New_York", label: str = "Morning scan",
+            now: datetime | None = None) -> tuple[str, str, str]:
     """(title, message, tags) from the dashboard data after a scan."""
     tz = ZoneInfo(tz_name)
+    now = (now or datetime.now(ET)).astimezone(tz)
     o, bias = dash["overall"], dash.get("bias") or {}
-    title = f"SPY {_signed(o['score'])} {o['label']} – {label}"
+    tech = dash.get("technicals") or {}
+    title = f"{now:%a %b} {now.day} - SPY {_signed(o['score'])} {o['label']} ({label})"
     align = (o.get("alignment") or {}).get("status", "")
-    lines = [f"News {_signed(o['news_score'])} · Charts {_signed(o['technical_score'])}" + (f" · {align}" if align else "")]
+    lines = [f"{now:%A, %B} {now.day}, {now:%Y} · {now.strftime('%I:%M %p').lstrip('0')} {now.tzname()}"]
+    lines += [x for x in (price_line(tech), range_line(tech.get("straddle"), now.astimezone(ET))) if x]
+    lines.append(f"Day score {_signed(o['score'])} {o['label']} · News {_signed(o['news_score'])} · "
+                 f"Charts {_signed(o['technical_score'])}" + (f" · {align}" if align else ""))
     fc = (dash.get("saved_prediction") or {}).get("forecast")
     if fc and fc.get("close"):
         rng = fc.get("range") or []
-        lines.append(f"Close forecast: {ARROW.get(fc.get('direction'), '')} {fc['change_pct']:+.2f}% → {fc['close']:.2f}"
+        lines.append(f"Today's close forecast: {ARROW.get(fc.get('direction'), '')} {fc['change_pct']:+.2f}% → {fc['close']:.2f}"
                      + (f" ({rng[0]:.2f}–{rng[1]:.2f})" if len(rng) == 2 else "")
                      + (f" · {fc['prob_up']}% chance up" if fc.get("prob_up") is not None else ""))
     if bias.get("bias"):
@@ -128,10 +166,6 @@ def compose(dash: dict, tz_name: str = "America/New_York", label: str = "Morning
         lines.append("Today: " + " · ".join(
             f"{_local_time(e.get('time_et', ''), e['date'], tz) + ' ' if e.get('time_et') else ''}{e['title']}"
             + (f" (forecast {e['forecast']})" if e.get("forecast") else "") for e in events[:5]))
-    s = (dash.get("technicals") or {}).get("straddle")
-    if s and s.get("move"):
-        lines.append(f"Expected move to the {datetime.fromisoformat(s['expiry']):%b %d} expiry: "
-                     f"±${s['move']:.2f} (±{s['move_pct']:.2f}%)")
     lines.append("Decision support only, not financial advice.")
     tags = "chart_with_upwards_trend" if o["score"] >= 20 else "chart_with_downwards_trend" if o["score"] <= -20 \
         else "left_right_arrow"

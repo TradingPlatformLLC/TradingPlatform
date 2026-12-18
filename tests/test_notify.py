@@ -25,19 +25,34 @@ DASH = {
                       "forecast": "0.3%"},
                      {"date": "2026-12-17", "time_et": "9:00 AM ET", "title": "FOMC Member Bowman Speaks",
                       "importance": "low"}],
-    "technicals": {"straddle": {"expiry": "2026-12-18", "move": 5.1, "move_pct": 0.75}},
+    "technicals": {"price": 680.25, "change_pct": 0.3,
+                   "quote": {"price": 680.25, "change_pct": 0.3, "ref_close": 678.2, "session": "pre-market"},
+                   "straddle": {"expiry": "2026-12-18", "move": 5.1, "move_pct": 0.75, "range": [675.15, 685.35]}},
 }
 
 
 def test_message_has_the_scores_in_the_users_time_zone():
-    title, msg, tags = notify.compose(DASH, "America/Chicago")
-    assert title == "SPY +34 Bullish – Morning scan"
-    assert "News +40 · Charts +25 · confirmed" in msg
-    assert "Close forecast: ▲ +0.42% → 683.12 (680.50–686.00) · 62% chance up" in msg
+    from datetime import datetime
+    now = datetime(2026, 12, 17, 8, 52, tzinfo=notify.ET)
+    title, msg, tags = notify.compose(DASH, "America/Chicago", now=now)
+    lines = msg.splitlines()
+    assert title == "Thu Dec 17 - SPY +34 Bullish (Morning scan)"
+    assert lines[0] == "Thursday, December 17, 2026 · 7:52 AM CST"
+    assert lines[1] == "SPY 680.25 (+0.30% from the 678.20 close) · pre-market"
+    assert lines[2] == "Expected range by Fri Dec 18 close: 675.15–685.35 (±$5.10, ±0.75%)"
+    assert lines[3] == "Day score +34 Bullish · News +40 · Charts +25 · confirmed"
+    assert "Today's close forecast: ▲ +0.42% → 683.12 (680.50–686.00) · 62% chance up" in msg
     assert "Options: Bullish – Lean long" in msg and "⚠ High-impact event" in msg
     assert "Today: 7:30 AM CST CPI m/m (forecast 0.3%)" in msg and "Bowman" not in msg   # low impact left out
-    assert "Expected move to the Dec 18 expiry: ±$5.10 (±0.75%)" in msg
     assert tags == "chart_with_upwards_trend"
+
+
+def test_a_0dte_range_says_today():
+    from datetime import datetime
+    now = datetime(2026, 12, 18, 9, 0, tzinfo=notify.ET)
+    line = notify.range_line({"expiry": "2026-12-18", "move": 3.0, "move_pct": 0.44, "range": [677.0, 683.0]}, now)
+    assert line == "Expected range by today's (Fri Dec 18) close: 677.00–683.00 (±$3.00, ±0.44%)"
+    assert notify.price_line({"price": 680.0, "change_pct": None}) == "SPY 680.00"
 
 
 def test_send_posts_to_the_topic(monkeypatch):
@@ -87,8 +102,8 @@ def test_after_a_scan_the_morning_notification_is_sent_once(monkeypatch):
     user_settings.update({"notify_topic": "spydesk-abc123", "notify_when": "first"})
     assert asyncio.run(main.notify_after_scan({"target_date": "x"}))          # the day's first (saved) scan
     assert not asyncio.run(main.notify_after_scan({"kept": True}))            # a later scan
-    assert sent == [("spydesk-abc123", "SPY +34 Bullish – Morning scan")]
-    assert main.notify_state["last_title"].startswith("SPY +34")
+    assert len(sent) == 1 and sent[0][0] == "spydesk-abc123" and sent[0][1].endswith("SPY +34 Bullish (Morning scan)")
+    assert "SPY +34" in main.notify_state["last_title"]
 
 
 def test_a_failed_notification_doesnt_break_anything(monkeypatch):
@@ -119,7 +134,7 @@ def test_settings_and_test_button(monkeypatch):
     monkeypatch.setattr(main, "build_dashboard", lambda: DASH)
     monkeypatch.setattr(notify, "send", lambda topic, title, msg, tags="", priority=3: sent.append(title))
     assert c.post("/api/notify/test", json={"topic": topic}).json()["sent"]
-    assert sent == ["SPY +34 Bullish – Test"]
+    assert len(sent) == 1 and sent[0].endswith("SPY +34 Bullish (Test)")
     assert c.post("/api/notify/test", json={"topic": "x"}).status_code == 400
 
 
