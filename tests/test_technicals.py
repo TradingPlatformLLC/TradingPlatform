@@ -98,3 +98,27 @@ def test_narrow_rally_costs_points():
 def _breadth_df():
     from backend.market_data import demo_series
     return demo_series("SPY", 300, seed=5)
+
+
+def test_scores_are_calm_on_random_wiggles_and_strong_on_clear_trends():
+    """No more +80 one bar, -70 the next: each rule is graded by distance, not above/below."""
+    import numpy as np
+    import pandas as pd
+    from backend.market_data import demo_series
+    from backend.technicals import analyze
+
+    df = demo_series("SPY", 400, seed=9)  # a random walk: no real trend
+    readings = [{c.key: c.score for c in analyze(df.iloc[:i]).components} | {"total": analyze(df.iloc[:i]).score}
+                for i in range(330, 400)]
+    t = pd.DataFrame(readings)
+    for k in ("trend", "momentum", "short_term", "support_resistance", "total"):
+        assert t[k].diff().abs().max() < 60, k          # was 90-190 points in one step
+    assert (t["total"].abs() >= 60).mean() == 0          # a random walk never looks "amazing" or "terrible"
+
+    rng = np.random.default_rng(2)
+    idx = pd.bdate_range(end="2026-12-17", periods=300)
+    for drift, sign in ((0.0035, 1), (-0.004, -1)):
+        c = 600 * np.exp(np.cumsum(rng.normal(drift, 0.006, 300)))
+        r = analyze(pd.DataFrame({"Open": c, "High": c * 1.004, "Low": c * 0.996, "Close": c, "Volume": 1e7}, index=idx))
+        trend = next(x.score for x in r.components if x.key == "trend")
+        assert sign * trend > 60 and sign * r.score > 30

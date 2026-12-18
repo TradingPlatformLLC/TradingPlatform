@@ -193,24 +193,44 @@ def analyze(df: pd.DataFrame, vix: pd.DataFrame | None = None, frame: str = "120
                                        if round(raw) != round(final) else "")
         return reasons + [note]
 
-    # --- 1. Trend: moving-average stack
+    # Every rule below is graded, not all-or-nothing: points grow with HOW FAR price is from an average
+    # (or how strong a reading is), measured against SPY's normal movement, and level off near the
+    # maximum. A cent above an average is worth ~0, so a small wiggle can't flip a part from +80 to -70;
+    # only a clear, sustained move gets big points. A distance from an n-bar average is measured in
+    # "normal distances" for that average: ATR x sqrt(n) / 2 (price normally wanders about that far
+    # from it), so the same rule works on 5-minute, 15-minute and daily bars.
+    atr_now = float(last["ATR"]) or price * 0.01
+
+    def graded(x: float, scale: float, top: float) -> float:
+        """`top` x tanh(x / scale): about 0.46 x top at one scale, 0.76 at two, 0.9 at three."""
+        return top * math.tanh(x / scale) if scale > 0 else 0.0
+
+    def normal_dist(n: int) -> float:
+        return atr_now * math.sqrt(n) / 2
+
+    # --- 1. Trend: where price sits against the 20/50/200 averages, and the 50 against the 200
     trend_pts, trend_parts, trend_why = 0.0, [], []
-    for col, p in (("SMA20", 20), ("SMA50", 25), ("SMA200", 35)):
+    for col, n, p in (("SMA20", 20, 20), ("SMA50", 50, 25), ("SMA200", 200, 30)):
         if has(col):
+            z = (price - float(last[col])) / normal_dist(n)
+            got = graded(z, 1.5, p)
+            trend_pts += got
             above = price > last[col]
-            trend_pts += p if above else -p
             trend_parts.append(f"{'above' if above else 'below'} {col} ({last[col]:.2f})")
-            trend_why.append(f"Price {price:.2f} is {'above' if above else 'below'} the {col} ({last[col]:.2f}): "
-                             f"{pts(p if above else -p)}")
+            trend_why.append(f"Price {price:.2f} is {abs(price - last[col]):.2f} {'above' if above else 'below'} the "
+                             f"{col} ({last[col]:.2f}) = {z:+.1f} normal distances ({normal_dist(n):.2f} each): "
+                             f"{pts(got)} of ±{p}")
         else:
             trend_why.append(f"{col}: not enough history yet, 0 pts")
     if has("SMA50") and has("SMA200"):
         golden = last["SMA50"] > last["SMA200"]
-        trend_pts += 20 if golden else -20
+        gz = (float(last["SMA50"]) - float(last["SMA200"])) / normal_dist(200)
+        got = graded(gz, 1.5, 15)
+        trend_pts += got
         trend_parts.append("SMA50 > SMA200" if golden else "SMA50 < SMA200")
         trend_why.append(f"SMA50 ({last['SMA50']:.2f}) is {'above' if golden else 'below'} the SMA200 "
-                         f"({last['SMA200']:.2f}) – {'golden' if golden else 'death'}-cross alignment: "
-                         f"{pts(20 if golden else -20)}")
+                         f"({last['SMA200']:.2f}) by {gz:+.1f} normal distances – {'golden' if golden else 'death'}-cross "
+                         f"alignment: {pts(got)} of ±15")
         crossed_now = (prev["SMA50"] > prev["SMA200"]) != golden
         if crossed_now:
             sig("Golden cross (SMA50 crossed above SMA200)" if golden else "Death cross (SMA50 crossed below SMA200)",
@@ -224,64 +244,64 @@ def analyze(df: pd.DataFrame, vix: pd.DataFrame | None = None, frame: str = "120
     trend_score = _clamp(trend_pts)
     trend_why = total(trend_why, trend_pts, trend_score)
 
-    if trend_score >= 60:
+    if trend_score >= 50:
         trend = "Strong uptrend"
-    elif trend_score >= 20:
+    elif trend_score >= 15:
         trend = "Uptrend"
-    elif trend_score > -20:
+    elif trend_score > -15:
         trend = "Sideways / mixed"
-    elif trend_score > -60:
+    elif trend_score > -50:
         trend = "Downtrend"
     else:
         trend = "Strong downtrend"
 
-    # --- 2. Momentum: RSI + MACD
+    # --- 2. Momentum: RSI + MACD (the histogram measured against its own recent size)
     r = float(last["RSI"])
-    rsi_pts = _clamp((r - 50) * 2.5, -60, 60)  # 50 -> 0, 74 -> +60, 26 -> -60
-    mom_why = [f"RSI(14) is {r:.1f}: (RSI - 50) x 2.5, limited to ±60 = {pts(rsi_pts)}"]
+    rsi_pts = graded(r - 50, 15, 35)  # RSI 60 -> +20, 70 -> +31, 40 -> -20
+    mom_why = [f"RSI(14) is {r:.1f}: graded on its distance from 50 = {pts(rsi_pts)} of ±35"]
     if r >= 70:
         sig(f"RSI overbought ({r:.0f}) – upside may be stretched", "neutral")
-        rsi_pts = 30  # strong but stretched: cap the bullish contribution
+        rsi_pts = min(rsi_pts, 20.0)  # strong but stretched: hold the bullish contribution
         mom_why[0] = f"RSI(14) is {r:.1f}, overbought (70+), so its bullish points are held to {pts(rsi_pts)}"
     elif r <= 30:
         sig(f"RSI oversold ({r:.0f}) – bounce risk for bears", "neutral")
-        rsi_pts = -30
+        rsi_pts = max(rsi_pts, -20.0)
         mom_why[0] = f"RSI(14) is {r:.1f}, oversold (30 or less), so its bearish points are held to {pts(rsi_pts)}"
     hist, prev_hist = float(last["MACDhist"]), float(prev["MACDhist"])
-    macd_pts = 25 if hist > 0 else -25
-    mom_why.append(f"MACD histogram is {hist:+.3f} ({'above' if hist > 0 else 'below'} zero): {pts(macd_pts)}")
-    macd_pts += 15 if hist > prev_hist else -15
+    h_size = float(df["MACDhist"].tail(100).abs().mean()) or atr_now * 0.1  # a normal histogram reading
+    macd_pts = graded(hist / h_size, 2, 25)
+    mom_why.append(f"MACD histogram is {hist:+.3f} ({hist / h_size:+.1f}x its normal size {h_size:.3f}): "
+                   f"{pts(macd_pts)} of ±25")
+    turn = graded((hist - prev_hist) / h_size, 1, 10)
+    macd_pts += turn
     before = "yesterday" if not intraday else f"the previous {fr['unit']}"
     mom_why.append(f"MACD histogram is {'rising' if hist > prev_hist else 'falling'} vs {before} "
-                   f"({prev_hist:+.3f} -> {hist:+.3f}): {pts(15 if hist > prev_hist else -15)}")
+                   f"({prev_hist:+.3f} -> {hist:+.3f}): {pts(turn)} of ±10")
     if (prev_hist <= 0 < hist) or (prev_hist >= 0 > hist):
         sig("MACD " + ("bullish" if hist > 0 else "bearish") + " crossover", "bullish" if hist > 0 else "bearish")
     momentum_score = _clamp(rsi_pts + macd_pts)
     mom_why = total(mom_why, rsi_pts + macd_pts, momentum_score)
 
-    # --- 3. Short-term: EMA9/21 and 5-day return
-    st_pts = 0.0
-    above9 = price > last["EMA9"]
-    st_pts += 30 if above9 else -30
-    st_why = [f"Price {price:.2f} is {'above' if above9 else 'below'} the EMA9 ({last['EMA9']:.2f}): "
-              f"{pts(30 if above9 else -30)}"]
+    # --- 3. Short-term: EMA9/21 and the recent return
+    z9 = (price - float(last["EMA9"])) / normal_dist(9)
+    p9 = graded(z9, 1.5, 20)
+    st_pts = p9
+    st_why = [f"Price {price:.2f} is {'above' if z9 > 0 else 'below'} the EMA9 ({last['EMA9']:.2f}) by "
+              f"{z9:+.1f} normal distances: {pts(p9)} of ±20"]
     up921 = last["EMA9"] > last["EMA21"]
-    st_pts += 30 if up921 else -30
-    st_why.append(f"EMA9 ({last['EMA9']:.2f}) is {'above' if up921 else 'below'} the EMA21 ({last['EMA21']:.2f}): "
-                  f"{pts(30 if up921 else -30)}")
+    gz = (float(last["EMA9"]) - float(last["EMA21"])) / atr_now
+    p921 = graded(gz, 1.5, 20)
+    st_pts += p921
+    st_why.append(f"EMA9 ({last['EMA9']:.2f}) is {'above' if up921 else 'below'} the EMA21 ({last['EMA21']:.2f}) by "
+                  f"{gz:+.2f} ATR: {pts(p921)} of ±20")
     n = fr["ret_bars"]
     ret5 = (price / float(close.iloc[-n - 1]) - 1) * 100 if len(close) > n + 1 else 0.0
-    if not intraday:
-        ret_pts = _clamp(ret5 * 15, -40, 40)
-        st_why.append(f"5-day return is {ret5:+.2f}%: return x 15, limited to ±40 = {pts(ret_pts)}")
-    else:
-        # Intraday moves are judged against a normal move of that length (the bars' ATR x sqrt(bars)),
-        # so 2 normal moves = ±40.
-        normal = float(last["ATR"]) / price * 100 * math.sqrt(n)
-        z = ret5 / normal if normal > 0 else 0.0
-        ret_pts = _clamp(z * 20, -40, 40)
-        st_why.append(f"{fr['ret_name']} return is {ret5:+.2f}% ({z:+.1f}x a normal {fr['ret_name'].split(' ')[0]} "
-                      f"move of {normal:.2f}%): x 20, limited to ±40 = {pts(ret_pts)}")
+    # The return is judged against a normal move of that length (the bars' ATR x sqrt(bars)).
+    normal = atr_now / price * 100 * math.sqrt(n)
+    z = ret5 / normal if normal > 0 else 0.0
+    ret_pts = graded(z, 1.5, 30)
+    st_why.append(f"{fr['ret_name']} return is {ret5:+.2f}% ({z:+.1f}x a normal {fr['ret_name'].split(' ')[0]} "
+                  f"move of {normal:.2f}%): {pts(ret_pts)} of ±30")
     st_pts += ret_pts
     short_term_score = _clamp(st_pts)
     st_why = total(st_why, st_pts, short_term_score)
@@ -303,40 +323,53 @@ def analyze(df: pd.DataFrame, vix: pd.DataFrame | None = None, frame: str = "120
     }
     sr_pts, sr_why = 0.0, []
     atr_val = float(last["ATR"])
-    # A level "broken" today: yesterday's close was on one side of it, today's on the other.
-    prev_supports, prev_res = swing_levels(df.iloc[:-1])
-    broken = [lv for lv in prev_supports if float(prev["Close"]) > lv["price"] > price]
-    reclaimed = [lv for lv in prev_res if float(prev["Close"]) < lv["price"] < price]
+    # A level broken in the last 3 bars: the close 3 bars ago was on one side of it, price is now on the
+    # other. Graded by how far past the level price has gone (in ATR) and how often it was tested, so
+    # poking a cent through a level is worth little, and the break doesn't vanish on the next bar.
+    back = min(3, len(df) - 1)
+    then = float(close.iloc[-back - 1])
+    prev_supports, prev_res = swing_levels(df.iloc[:-back])
+    broken = [lv for lv in prev_supports if then > lv["price"] > price]
+    reclaimed = [lv for lv in prev_res if then < lv["price"] < price]
+    since = "in the last 3 days" if not intraday else f"in the last 3 {fr['unit']}s"
     if broken:
         major = max(broken, key=lambda lv: lv["touches"])
-        sr_pts -= 50 + 10 * min(major["touches"], 3)
-        sr_why.append(f"Closed below support at {major['price']:.2f} (tested {major['touches']}x) that held "
-                      f"{'yesterday' if not intraday else 'on the previous ' + fr['unit']}: {pts(-(50 + 10 * min(major['touches'], 3)))}")
+        top = 20 + 5 * min(major["touches"], 3)
+        depth = (major["price"] - price) / atr_val if atr_val > 0 else 0.0
+        got = graded(depth, 0.75, top)
+        sr_pts -= got
+        sr_why.append(f"Broke below support at {major['price']:.2f} (tested {major['touches']}x) {since}, now "
+                      f"{depth:.2f} ATR under it: {pts(-got)} of -{top}")
         sig(f"Broke below support at {major['price']:.2f} ({major['touches']} touch"
             f"{'es' if major['touches'] > 1 else ''})", "bearish")
     if reclaimed:
         major = max(reclaimed, key=lambda lv: lv["touches"])
-        sr_pts += 50 + 10 * min(major["touches"], 3)
-        sr_why.append(f"Broke out above resistance at {major['price']:.2f} (tested {major['touches']}x): "
-                      f"{pts(50 + 10 * min(major['touches'], 3))}")
+        top = 20 + 5 * min(major["touches"], 3)
+        depth = (price - major["price"]) / atr_val if atr_val > 0 else 0.0
+        got = graded(depth, 0.75, top)
+        sr_pts += got
+        sr_why.append(f"Broke out above resistance at {major['price']:.2f} (tested {major['touches']}x) {since}, now "
+                      f"{depth:.2f} ATR over it: {pts(got)} of +{top}")
         sig(f"Broke out above resistance at {major['price']:.2f}", "bullish")
-    if price < prior_low:
-        sr_pts -= 15
-        sr_why.append(f"Price {price:.2f} is below the {ref_name} low ({prior_low:.2f}): {pts(-15)}")
+    if price < prior_low and atr_val > 0:
+        got = graded((prior_low - price) / atr_val, 1, 15)
+        sr_pts -= got
+        sr_why.append(f"Price {price:.2f} is below the {ref_name} low ({prior_low:.2f}): {pts(-got)} of -15")
         sig(f"Trading below {ref_name} low ({prior_low:.2f})", "bearish")
-    elif price > prior_high:
-        sr_pts += 15
-        sr_why.append(f"Price {price:.2f} is above the {ref_name} high ({prior_high:.2f}): {pts(15)}")
+    elif price > prior_high and atr_val > 0:
+        got = graded((price - prior_high) / atr_val, 1, 15)
+        sr_pts += got
+        sr_why.append(f"Price {price:.2f} is above the {ref_name} high ({prior_high:.2f}): {pts(got)} of +15")
         sig(f"Trading above {ref_name} high ({prior_high:.2f})", "bullish")
     # Room to run: distance to nearest levels in ATRs
     if supports and resistances and atr_val > 0:
         room_up = (resistances[0]["price"] - price) / atr_val
         room_down = (price - supports[0]["price"]) / atr_val
-        room_pts = _clamp((room_up - room_down) * 8, -25, 25)
+        room_pts = graded(room_up - room_down, 3, 15)
         sr_pts += room_pts
         sr_why.append(f"Room to run: {room_up:.2f} ATR up to resistance {resistances[0]['price']:.2f} vs "
-                      f"{room_down:.2f} ATR down to support {supports[0]['price']:.2f} (ATR {atr_val:.2f}); "
-                      f"(up - down) x 8, limited to ±25 = {pts(room_pts)}")
+                      f"{room_down:.2f} ATR down to support {supports[0]['price']:.2f} (ATR {atr_val:.2f}): "
+                      f"{pts(room_pts)} of ±15")
     if intraday and ctx.get("ext_high") is not None:
         high_52w, low_52w, ext = float(ctx["ext_high"]), float(ctx["ext_low"]), ctx.get("ext_name", "period")
         tol = atr_val  # within one bar's normal range of the extreme
@@ -346,13 +379,15 @@ def analyze(df: pd.DataFrame, vix: pd.DataFrame | None = None, frame: str = "120
     near_high, near_low = price >= high_52w - tol, price <= low_52w + tol
     if near_high and near_low:
         near_high = near_low = False  # range too narrow to say either
-    if near_high:
-        sr_pts += 20
-        sr_why.append(f"At / near the {ext} high ({high_52w:.2f}): {pts(20)}")
+    if near_high:  # full points at the high, fading to 0 at the edge of "near"
+        got = 15 * max(0.0, 1 - max(0.0, high_52w - price) / tol) if tol > 0 else 15
+        sr_pts += got
+        sr_why.append(f"At / near the {ext} high ({high_52w:.2f}): {pts(got)} of +15")
         sig(f"At / near {ext} high", "bullish")
     if near_low:
-        sr_pts -= 20
-        sr_why.append(f"At / near the {ext} low ({low_52w:.2f}): {pts(-20)}")
+        got = 15 * max(0.0, 1 - max(0.0, price - low_52w) / tol) if tol > 0 else 15
+        sr_pts -= got
+        sr_why.append(f"At / near the {ext} low ({low_52w:.2f}): {pts(-got)} of -15")
         sig(f"At / near {ext} low", "bearish")
     sr_score = _clamp(sr_pts)
     if not sr_why:
