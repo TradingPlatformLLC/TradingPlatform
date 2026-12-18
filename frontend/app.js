@@ -1602,8 +1602,12 @@ function settingsHtml() {
         <input type="checkbox" data-set="scan_on_start" ${s.scan_on_start ? "checked" : ""}></label>
       <label class="set-row"><span>Scheduled full scan on trading days</span>
         <input type="checkbox" data-set="auto_scan_enabled" ${s.auto_scan_enabled ? "checked" : ""}></label>
-      <label class="set-row"><span>Scheduled scan time (${esc(tzAbbr())})</span>
+      <label class="set-row"><span>Scheduled scan time (${esc(tzAbbr())})<small>The day's first scheduled scan</small></span>
         <input type="time" data-set="auto_scan_time_local" value="${esc(s.auto_scan_time_local)}" ${s.auto_scan_enabled ? "" : "disabled"}></label>
+      <label class="set-row"><span>Repeat the full scan<small>After the first one, until the close. Each scan takes a few minutes and keeps the graphics card busy; Score History keeps the day's first scan</small></span>
+        <select data-set="auto_scan_repeat_minutes" ${s.auto_scan_enabled ? "" : "disabled"}>${(s.repeat_choices || [0]).map((n) => opt(n,
+          !n ? "No – once a day" : n < 60 ? `Every ${n} min` : n === 60 ? "Every hour" : `Every ${n / 60} hours`, s.auto_scan_repeat_minutes)).join("")}</select></label>
+      <div class="muted small">${s.next_auto_scan ? `Next scheduled full scan: ${esc(nextScanText(s.next_auto_scan))}` : "No scheduled full scan."}</div>
       <label class="set-row"><span>Final grade<small>When the day's prediction is graded against the close and the model learns. Runs on its own; if the program is off then, as soon as it starts</small></span>
         <select data-set="grade_after_close_minutes">${(s.grade_choices || []).map((c) => opt(c.minutes,
           `${hhmmText(c.local)} ${tzAbbr()} (${c.minutes < 60 ? `${c.minutes} min` : `${c.minutes / 60} h`} after the close)`, s.grade_after_close_minutes)).join("")}</select></label>
@@ -1616,6 +1620,11 @@ function settingsHtml() {
         <input type="checkbox" data-set="ai_thinking" ${s.ai_thinking ? "checked" : ""}></label>
     </div>
     <div class="set-status muted small" id="setStatus" aria-live="polite">Changes save automatically.</div>`;
+}
+
+function nextScanText(when) {
+  const d = new Date(when), today = dayIn(prefs.timezone), day = dayIn(prefs.timezone, when);
+  return `${day === today ? "today" : d.toLocaleDateString("en-US", { timeZone: prefs.timezone, weekday: "short", month: "short", day: "numeric" })} at ${fmtTime(when)}`;
 }
 
 function openSettings(anchor) {
@@ -1637,7 +1646,7 @@ $("modalBody").addEventListener("change", async (ev) => {
   if (!el) return;
   const key = el.dataset.set;
   const value = el.type === "checkbox" ? el.checked
-    : key === "quick_update_minutes" || key === "grade_after_close_minutes" ? Number(el.value) : el.value;
+    : ["quick_update_minutes", "grade_after_close_minutes", "auto_scan_repeat_minutes"].includes(key) ? Number(el.value) : el.value;
   if (key === "auto_scan_time_local" && !value) return;  // half-typed time
   const status = $("setStatus");
   status.textContent = "Saving…";
@@ -1646,7 +1655,7 @@ $("modalBody").addEventListener("change", async (ev) => {
       body: JSON.stringify({ [key]: value }) });
     const timeChanged = settingsData.timezone !== prefs.timezone || settingsData.clock !== prefs.clock;
     Object.assign(prefs, { timezone: settingsData.timezone, clock: settingsData.clock });
-    if (timeChanged || key === "auto_scan_enabled") {
+    if (timeChanged || key === "auto_scan_enabled" || key === "auto_scan_repeat_minutes" || key === "auto_scan_time_local") {
       const focusKey = key;
       $("modalBody").innerHTML = settingsHtml();  // labels inside the bubble show times too
       $("modalBody").querySelector(`[data-set="${focusKey}"]`)?.focus();

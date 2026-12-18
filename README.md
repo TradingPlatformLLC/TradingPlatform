@@ -358,8 +358,13 @@ When a scan finishes, the bar under the header shows where the time went
     SPY Analysis page says when the breakdown was last updated and what Score History saved for the
     day; quick updates never change Score History.
   - The SPY numbers on the dashboard also refresh every 5 minutes on their own.
-- **Automatic full scan:** with `AUTO_SCAN_TIME=08:45` the full scan runs each trading day at
-  8:45 AM ET while the server is running, unless a full scan already ran in the last hour.
+- **Scheduled full scan** (Settings → Scans): runs each trading day at the time you choose while
+  the program is running, unless a full scan already ran in the last hour. **Repeat the full scan**
+  runs it again every 30 minutes to 4 hours after that, until the close (1:00 PM on half days);
+  a scan you start yourself counts, so the next one is measured from it. Each scan takes a few
+  minutes and keeps the graphics card busy, and Score History keeps the day's first scan. Settings
+  shows when the next scheduled scan will start. (`AUTO_SCAN_TIME=08:45` in `.env` sets the
+  starting default.)
 - If Ollama isn't running or the model isn't downloaded, the scan stops right away and the
   dashboard tells you what to do. If the SPY price download fails, the app shows sample data and a
   red warning banner.

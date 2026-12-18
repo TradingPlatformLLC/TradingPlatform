@@ -20,7 +20,7 @@ from fastapi.staticfiles import StaticFiles
 from . import calendar_service, catalyst_schedule, chat, event_results, forecast, volatility, learning, market_data, news_watch, scoring, storage, user_settings
 from .config import APP_VERSION, FRONTEND_DIR, settings
 from .demo_data import sample_brief, sample_news_watch
-from .market_calendar import is_trading_day
+from .market_calendar import is_trading_day, market_close
 from .market_data import frame_technicals, get_daily, get_daily_now, intraday_chart, latest_quote
 from .technicals import analyze, label_for
 
@@ -569,11 +569,43 @@ async def quick_update_timer() -> None:
             last = datetime.now(ET)
 
 
-def auto_scan_due(now: datetime, cfg: dict, last_run) -> bool:
-    if not cfg["auto_scan_enabled"] or last_run == now.date() or not is_trading_day(now.date()):
+def auto_scan_due(now: datetime, cfg: dict, last_run: datetime | None) -> bool:
+    """Is a scheduled full scan due? The first one of each trading day at the scheduled time; then, if
+    Settings says to repeat it, again every N minutes until the close. `last_run`: when the last
+    scheduled scan (or a manual scan that counted as one) started."""
+    if not cfg["auto_scan_enabled"] or not is_trading_day(now.date()):
         return False
     hh, mm = (int(x) for x in cfg["auto_scan_time_et"].split(":"))
-    return (now.hour, now.minute) >= (hh, mm) and now.hour < 16
+    if (now.hour, now.minute) < (hh, mm) or (now.hour, now.minute) >= market_close(now.date()):
+        return False
+    if last_run is None or last_run.astimezone(ET).date() != now.date():
+        return True  # the day's first scheduled scan
+    repeat = cfg.get("auto_scan_repeat_minutes") or 0
+    return bool(repeat) and (now - last_run).total_seconds() >= repeat * 60
+
+
+def next_auto_scan(now: datetime, cfg: dict, last_run: datetime | None) -> datetime | None:
+    """When the next scheduled full scan will start (for Settings), or None when none is scheduled."""
+    if not cfg["auto_scan_enabled"]:
+        return None
+    hh, mm = (int(x) for x in cfg["auto_scan_time_et"].split(":"))
+    repeat = cfg.get("auto_scan_repeat_minutes") or 0
+    day = now.date()
+    for _ in range(10):
+        if is_trading_day(day):
+            first = datetime.combine(day, datetime.min.time()).replace(hour=hh, minute=mm, tzinfo=ET)
+            close = datetime.combine(day, datetime.min.time()).replace(
+                hour=market_close(day)[0], minute=market_close(day)[1], tzinfo=ET)
+            if day != now.date() or last_run is None or last_run.astimezone(ET).date() != day:
+                when = max(first, now) if day == now.date() else first
+            elif repeat:
+                when = max(last_run + timedelta(minutes=repeat), now)
+            else:
+                when = close
+            if when < close:
+                return when
+        day += timedelta(days=1)
+    return None
 
 
 # The day's final grade, run on its own at the time chosen in Settings ("Final grade"): fresh prices,
@@ -638,17 +670,29 @@ async def final_grade_loop() -> None:
         await asyncio.sleep(60)
 
 
+auto_state: dict = {"last_run": None}  # when the last scheduled full scan started
+
+
 async def auto_scan_loop() -> None:
-    """Run the full scan once each trading day at the scheduled time, unless one just ran."""
-    last_run = None
+    """Run the scheduled full scan: once each trading day at the scheduled time, then (Settings,
+    "Repeat the full scan") every N minutes until the close. A scan that just ran (by hand or at
+    start-up) counts, so scans don't pile up."""
     while True:
         now = datetime.now(ET)
-        if auto_scan_due(now, user_settings.get(), last_run):
-            last_run = now.date()
-            if scan_state["running"] or full_scan_is_fresh():
-                log.info("auto scan skipped: a full scan is running or ran within the last hour")
+        cfg = user_settings.get()
+        if auto_scan_due(now, cfg, auto_state["last_run"]):
+            auto_state["last_run"] = now
+            repeat = cfg.get("auto_scan_repeat_minutes") or 0
+            fresh = min(FRESH_SCAN_MINUTES, repeat) if repeat else FRESH_SCAN_MINUTES
+            age = brief_age_minutes(latest_brief())
+            if scan_state["running"]:
+                log.info("scheduled scan skipped: a full scan is running")
+            elif age is not None and age < fresh - 2:
+                # a scan ran a moment ago: count it, so the next repeat is measured from it
+                auto_state["last_run"] = datetime.fromisoformat(latest_brief()["generated_at"]).astimezone(ET)
+                log.info("scheduled scan skipped: a full scan ran %d minutes ago", round(age))
             else:
-                log.info("auto scan starting")
+                log.info("scheduled full scan starting")
                 await run_scan_job("auto")
         await asyncio.sleep(60)
 
@@ -751,15 +795,20 @@ async def version():
     return {"app": "SPY Options Desk", "version": APP_VERSION}
 
 
+def _settings_out(values: dict) -> dict:
+    nxt = next_auto_scan(datetime.now(ET), user_settings.get(), auto_state["last_run"])
+    return {**values, "app_version": APP_VERSION, "next_auto_scan": nxt.isoformat() if nxt else None}
+
+
 @app.get("/api/settings")
 async def get_settings():
-    return {**user_settings.public(), "app_version": APP_VERSION}
+    return _settings_out(user_settings.public())
 
 
 @app.put("/api/settings")
 async def put_settings(changes: dict):
     try:
-        return {**user_settings.update(changes), "app_version": APP_VERSION}
+        return _settings_out(user_settings.update(changes))
     except (ValueError, TypeError) as exc:
         raise HTTPException(400, str(exc))
 

@@ -26,6 +26,8 @@ TIMEZONES = {
     "Pacific/Honolulu": "Hawaii Time (Honolulu)",
 }
 QUICK_CHOICES = (0, 5, 10, 15, 30, 60)
+# How often the scheduled full scan repeats after its first run of the day, until the close (0 = once a day).
+REPEAT_CHOICES = (0, 30, 60, 90, 120, 180, 240)
 # When the day's prediction gets its final grade: minutes after the close (4:00 PM, 1:00 PM on half
 # days). Not before 15: Yahoo's daily bar holds the official close only from about 15 minutes after.
 GRADE_CHOICES = (15, 30, 45, 60, 90, 120, 180, 240)
@@ -59,6 +61,7 @@ def defaults() -> dict:
         "clock": "12h",
         "auto_scan_enabled": bool(auto),
         "auto_scan_time_et": auto or "08:45",
+        "auto_scan_repeat_minutes": 0,
         "scan_on_start": settings.scan_on_start,
         "quick_update_minutes": int(settings.quick_update_minutes),
         "ai_thinking": settings.ollama_think in {"on", "true"},
@@ -89,6 +92,7 @@ def public(values: dict | None = None) -> dict:
     return {**v,
             "auto_scan_time_local": _convert(v["auto_scan_time_et"], ET, ZoneInfo(v["timezone"])),
             "timezones": TIMEZONES, "quick_choices": list(QUICK_CHOICES), "trade_styles": TRADE_STYLES,
+            "repeat_choices": list(REPEAT_CHOICES),
             # each choice as a clock time after a normal 4:00 PM close, in Eastern and in the chosen zone
             "grade_choices": [{"minutes": m, "et": _after_close(m),
                                "local": _convert(_after_close(m), ET, ZoneInfo(v["timezone"]))}
@@ -123,6 +127,11 @@ def update(changes: dict) -> dict:
         if n not in QUICK_CHOICES:
             raise ValueError(f"quick update interval must be one of {QUICK_CHOICES}")
         v["quick_update_minutes"] = n
+    if "auto_scan_repeat_minutes" in changes:
+        n = int(changes["auto_scan_repeat_minutes"])
+        if n not in REPEAT_CHOICES:
+            raise ValueError(f"the full scan repeat must be one of {REPEAT_CHOICES} minutes")
+        v["auto_scan_repeat_minutes"] = n
     if "grade_after_close_minutes" in changes:
         n = int(changes["grade_after_close_minutes"])
         if n not in GRADE_CHOICES:
