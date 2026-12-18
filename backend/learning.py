@@ -573,14 +573,47 @@ def chart_stats(preds: list[dict]) -> dict:
     return out
 
 
+EARLY_GRADE_KEY = "early_grade"
+EARLIEST_GRADE = timedelta(minutes=15)  # Yahoo's daily bar holds the official close from about then
+
+
+def _close_at(d: date) -> datetime:
+    h, m = market_close(d)
+    return datetime.combine(d, datetime.min.time()).replace(hour=h, minute=m, tzinfo=ET)
+
+
 def grade_time(d: date) -> datetime:
     """When the day's prediction gets its final grade: the chosen number of minutes (Settings, "Final
-    grade") after that day's close, 4:00 PM or 1:00 PM on a half day, New York time."""
+    grade") after that day's close, 4:00 PM or 1:00 PM on a half day, New York time. A full scan run
+    after the close moves it earlier (request_early_grade), but never before 15 minutes after the close."""
     from . import user_settings
 
-    h, m = market_close(d)
     after = int(user_settings.get().get("grade_after_close_minutes", 15))
-    return datetime.combine(d, datetime.min.time()).replace(hour=h, minute=m, tzinfo=ET) + timedelta(minutes=after)
+    normal = _close_at(d) + timedelta(minutes=after)
+    early = storage.load(EARLY_GRADE_KEY) or {}
+    if early.get("date") == d.isoformat():
+        return min(normal, datetime.fromisoformat(early["at"]))
+    return normal
+
+
+def request_early_grade(now: datetime | None = None) -> datetime | None:
+    """A full scan after the close: today's final grade happens now, instead of at the time in
+    Settings (or at the earliest moment the official close is known). Returns when it can run, or None
+    when it doesn't apply (not a trading day, the market hasn't closed)."""
+    now = (now or datetime.now(ET)).astimezone(ET)
+    d = now.date()
+    if not is_trading_day(d) or now < _close_at(d):
+        return None
+    at = max(now, _close_at(d) + EARLIEST_GRADE)
+    storage.save(EARLY_GRADE_KEY, {"date": d.isoformat(), "at": at.isoformat()})
+    return at
+
+
+def final_grade_waiting(now: datetime | None = None) -> bool:
+    """Is there a finished day still waiting for its final grade (or its late news to be scored)?"""
+    now = now or datetime.now(ET)
+    return any(not p.get("outcome") and _day_complete(p["target_date"], now) for p in load_preds()) \
+        or bool(surprise_due(now))
 
 
 def _next_grade_time(now: datetime | None = None) -> datetime:

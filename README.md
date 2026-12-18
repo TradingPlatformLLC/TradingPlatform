@@ -117,7 +117,8 @@ A local model can't browse the web, so the app gathers the headlines itself (up 
 
 ## How it learns from its own track record
 
-1. **Track:** the first full scan of each trading day is saved as that day's prediction, with every
+1. **Track:** the first full scan of each trading day is saved as that day's prediction (whether you
+   clicked **Run full scan** or it ran on its own at start-up or on the schedule), with every
    category score, the technical score and its breakdown, and the overall score. Later scans that day
    and quick updates refresh the screen but don't change the saved prediction, so the history grades
    what you saw when you planned the day. A prediction is only ever saved for **today**, and only
@@ -129,7 +130,10 @@ A local model can't browse the web, so the app gathers the headlines itself (up 
    graded, the learned weights are rebuilt as if that day never happened.
 2. **Grade:** the day's **final grade** runs on its own at the time chosen in the gear menu
    (**Final grade**: 15 minutes to 4 hours after the close, default 4:15 PM ET; on 1:00 PM half days
-   it counts from 1:00 PM). If the program isn't running then, it grades as soon as it starts. The
+   it counts from 1:00 PM). If the program isn't running then, it grades as soon as it starts. A
+   **full scan after the close** also does the final grade first, whatever time Settings says (but not
+   before 15 minutes after the close, when Yahoo has the official close; a scan before then says when
+   it will run), so you can close the program right after it. The
    prediction is compared with SPY's actual move for the way you
    trade (gear → **What I trade**):
    - **0DTE** – from that day's open to its close (an overnight gap doesn't count);

@@ -1503,6 +1503,8 @@ function renderScan(s) {
       : "dashboard, scores and history are updated")
       + (s.forecast ? ` · Today's close forecast: ${ARROW[s.forecast.direction]} ${pct2(s.forecast.change_pct)} → ${fmt(s.forecast.close, 2)}` : "")
       + ((n) => n ? ` · ${n} event result${n === 1 ? "" : "s"} added to the calendar` : "")((s.results_found?.earnings || 0) + (s.results_found?.releases || 0))
+      + (s.final_graded ? ` · Final grade done first: ${s.final_graded} prediction${s.final_graded === 1 ? "" : "s"} graded against the close – see Score History` : "")
+      + (s.final_grade_at ? ` · Today's final grade runs at ${fmtTime(s.final_grade_at)}, once the official close is in (leave the program on, or run a full scan after then)` : "")
       + timingText(s.timing);
   } else if (s.status === "failed") {
     $("scanMsg").textContent = "✕ Scan failed – see the message above";
@@ -1608,7 +1610,7 @@ function settingsHtml() {
         <select data-set="auto_scan_repeat_minutes" ${s.auto_scan_enabled ? "" : "disabled"}>${(s.repeat_choices || [0]).map((n) => opt(n,
           !n ? "No – once a day" : n < 60 ? `Every ${n} min` : n === 60 ? "Every hour" : `Every ${n / 60} hours`, s.auto_scan_repeat_minutes)).join("")}</select></label>
       <div class="muted small">${s.next_auto_scan ? `Next scheduled full scan: ${esc(nextScanText(s.next_auto_scan))}` : "No scheduled full scan."}</div>
-      <label class="set-row"><span>Final grade<small>When the day's prediction is graded against the close and the model learns. Runs on its own; if the program is off then, as soon as it starts</small></span>
+      <label class="set-row"><span>Final grade<small>When the day's prediction is graded against the close and the model learns. Runs on its own; if the program is off then, as soon as it starts. A full scan after the close also does it first</small></span>
         <select data-set="grade_after_close_minutes">${(s.grade_choices || []).map((c) => opt(c.minutes,
           `${hhmmText(c.local)} ${tzAbbr()} (${c.minutes < 60 ? `${c.minutes} min` : `${c.minutes / 60} h`} after the close)`, s.grade_after_close_minutes)).join("")}</select></label>
       <label class="set-row"><span>Quick update (no AI)<small>SPY prices, calendar and new headlines</small></span>
