@@ -251,6 +251,7 @@ class ReleaseResult(BaseModel):
     actual: str = Field(description="the reported number exactly as stated, with its unit (e.g. '+0.6%', '227K'); empty if not found")
     vs_forecast: Literal["above", "below", "in line", "unknown"] = Field(description="actual compared with the forecast")
     summary: str = Field(description="one sentence: what came out and what it means for SPY; empty if not found")
+    quote: str = Field(default="", description="the headline that states the number, copied exactly; empty if not found")
 
 
 SYSTEM_RESULT = (
@@ -259,6 +260,23 @@ SYSTEM_RESULT = (
     "not the previous reading, not another country or another report). If no headline states it, "
     "set found to false. Never guess. Reply with JSON only."
 )
+
+
+RETRY_NOTE = ("\n\nYour previous answer gave actual = {bad!r}, which is not a number from the headlines. "
+              "Give the number exactly as a headline writes it, with its sign and unit (e.g. '2.3', '-2.3', "
+              "'+0.6%', '227K'), and copy that headline into quote.")
+
+
+def _from_quote(quote: str, titles: list[str], e: dict) -> str | None:
+    """The number from the headline the AI quoted, when its `actual` was garbled: only if the quote
+    really is one of the headlines and holds one number that isn't the forecast, previous or a year."""
+    q = " ".join((quote or "").lower().split())
+    if not q or not any(q in " ".join(t.lower().split()) for t in titles):
+        return None
+    skip = {number(e.get("forecast")), number(e.get("previous"))}
+    nums = {m.group(0).strip() for m in _HEADLINE_NUM.finditer(quote)
+            if not re.fullmatch(r"(19|20)\d\d", m.group(3)) and _scaled(m.group(3), m.group(4)) not in skip}
+    return clean_actual(nums.pop(), titles) if len(nums) == 1 else None
 
 
 async def find_release(e: dict, collect=None) -> dict:
@@ -286,9 +304,21 @@ async def find_release(e: dict, collect=None) -> dict:
     r = await llm.structured(SYSTEM_RESULT, prompt, ReleaseResult)
     if not r.found or not r.actual.strip():
         return {"status": "pending", "reason": "the headlines don't state the number yet"}
-    actual = clean_actual(r.actual, [i["title"] for i in items])
+    titles = [i["title"] for i in items]
+    actual = clean_actual(r.actual, titles) or _from_quote(r.quote, titles, e)
+    if not actual:  # a small model sometimes garbles the number ("}"): ask once more, saying what went wrong
+        log.info("%s: the AI's number %r isn't in the headlines; asking again", e["title"], r.actual)
+        try:
+            r2 = await llm.structured(SYSTEM_RESULT, prompt + RETRY_NOTE.format(bad=r.actual), ReleaseResult)
+        except Exception as exc:
+            log.warning("%s: asking again failed: %s", e["title"], exc)
+            r2 = None
+        if r2 and r2.found:
+            r = r2 if r2.summary.strip() else r2.model_copy(update={"summary": r.summary})
+            actual = clean_actual(r2.actual, titles) or _from_quote(r2.quote, titles, e)
     if not actual:
-        log.warning("%s: the AI's number %r isn't in the headlines; not saved", e["title"], r.actual)
+        log.warning("%s: the AI's number %r isn't in the headlines; not saved (the next full scan tries again)",
+                    e["title"], r.actual)
         return {"status": "pending", "reason": "the number the AI gave isn't in the headlines"}
     vs = compare(actual, e.get("forecast"))
     return {"status": "final", "actual": actual, "forecast": e.get("forecast") or None,
