@@ -369,8 +369,10 @@ When a scan finishes, the bar under the header shows where the time went
   Store / Google Play, no account). ntfy doesn't use phone numbers: your phone subscribes to a
   private *topic name*. Press **Make one up** (or type your own, 6–64 letters, numbers, - or _),
   subscribe to the same name in the ntfy app (tap **+**), then press **Send test**. After a full
-  scan you get the day score, news and chart scores, the close forecast, the options posture,
-  today's events in your time zone and the expected move. **When to send:** after the morning scan
+  scan you get the date and time, SPY's current price, the expected range by the close of your
+  expiry (from the options market; 0DTE today's, 1-2 DTE the next day's, weekly about 5 trading days
+  out), the day score with its news and chart parts, today's close forecast, the options posture
+  and today's events in your time zone. **When to send:** after the morning scan
   (the day's first, the one Score History saves), also after later scans when the day score moves
   20+ points or changes label, or after every full scan. Anyone who knows the topic name can read
   it, so keep it private. A failed notification never affects the scan; Settings shows the last
