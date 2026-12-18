@@ -18,6 +18,18 @@ DATA_DIR = ROOT_DIR / "data"
 FRONTEND_DIR = ROOT_DIR / "frontend"
 
 
+def _version() -> str:
+    """The version in the VERSION file (start.bat compares it with the running app's, to restart an
+    older copy still running after an update)."""
+    try:
+        return (ROOT_DIR / "VERSION").read_text(encoding="utf-8").strip() or "unknown"
+    except OSError:
+        return "unknown"
+
+
+APP_VERSION = _version()
+
+
 def _float(name: str, default: float) -> float:
     try:
         return float(os.environ.get(name, default))

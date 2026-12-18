@@ -59,6 +59,15 @@ _RULES: list[tuple[tuple[str, ...], str, list[tuple[str, str]], str]] = [
     (("sentiment", "michigan", "consumer confidence"),
      "Consumer sentiment survey, including inflation expectations that the Fed watches.",
      [("University of Michigan surveys", "https://www.sca.isr.umich.edu/")], "economy"),
+    (("philly fed", "philadelphia fed", "empire state", "richmond fed", "kansas city fed", "dallas fed",
+      "manufacturing index"),
+     "A regional Federal Reserve bank's monthly survey of manufacturers (the Philly Fed, Empire State, "
+     "Richmond, Kansas City and Dallas surveys). It's economic data, not Fed policy: above 0 means more "
+     "factories report growth than decline. An early read on the national ISM survey; it moves SPY a "
+     "little, more when it surprises by a lot.",
+     [("Philadelphia Fed – Manufacturing Business Outlook Survey",
+       "https://www.philadelphiafed.org/surveys-and-data/regional-economic-analysis/manufacturing-business-outlook-survey")],
+     "economy"),
     (("fomc", "fed", "federal funds", "powell", "fed chair", "rate decision"),
      "Federal Reserve policy. A rate decision is released at 2:00 PM ET with the press conference at "
      "2:30 PM ET – SPY often swings in both directions that afternoon. Speeches and minutes move the "

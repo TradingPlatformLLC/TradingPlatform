@@ -51,15 +51,15 @@ a { color: var(--accent); }
 .btn:disabled { opacity: .5; cursor: wait; }
 .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
 .badge { background: var(--warn); color: #111; font-weight: 700; font-size: 11px; padding: 3px 8px; border-radius: 99px; }
-.scanbar { position: relative; height: 26px; background: var(--surface-2); border-bottom: 1px solid var(--border);
-  font-size: 12px; display: flex; align-items: center; padding: 0 24px; }
+.scanbar { position: relative; min-height: 26px; background: var(--surface-2); border-bottom: 1px solid var(--border);
+  font-size: 12px; line-height: 1.45; display: flex; align-items: center; gap: 8px; padding: 4px 24px; }
 .scanbar-fill { position: absolute; left: 0; top: 0; bottom: 0; background: rgba(51, 140, 237, .25); transition: width .4s; }
-.scanbar span { position: relative; }
+.scanbar span { position: relative; flex: 1; min-width: 0; overflow-wrap: anywhere; }  /* long messages wrap; the bar grows */
 .scanbar.done { background: var(--bull-soft); color: var(--bull); border-bottom-color: var(--bull); font-weight: 600; }
 .scanbar.done .scanbar-fill { background: rgba(10, 172, 35, .12); }
 .scanbar.failed { background: var(--bear-soft); color: var(--bear); border-bottom-color: var(--bear); font-weight: 600; }
 .scanbar.failed .scanbar-fill { display: none; }
-.scanbar-close { position: relative; margin-left: auto; background: none; border: 0; color: inherit;
+.scanbar-close { position: relative; align-self: flex-start; margin-left: auto; background: none; border: 0; color: inherit;
   font-size: 18px; line-height: 1; cursor: pointer; padding: 0 4px; }
 .error-banner { background: var(--bear-soft); color: var(--bear); padding: 8px 24px; border-bottom: 1px solid var(--bear); }
 

@@ -51,13 +51,33 @@ if not exist ".env" (
 )
 
 rem ---------- 5. Is the app already running? ----------
+rem If it is, and it's this version, just open it. If an older copy is still running (e.g. after
+rem extracting an update), stop it so the new files are used.
+set "APPVER=unknown"
+if exist VERSION set /p APPVER=<VERSION
 netstat -ano | findstr /r /c:":8000 .*LISTENING" >nul
-if not errorlevel 1 (
-    echo The app is already running. Opening it in your browser...
-    start "" http://localhost:8000
-    timeout /t 3 >nul
-    exit /b 0
+if errorlevel 1 goto :not_running
+where curl >nul 2>&1
+if errorlevel 1 goto :already_running
+curl -s -m 5 http://127.0.0.1:8000/api/version > "%TEMP%\spydesk_version.txt" 2>nul
+findstr /l /c:"!APPVER!" "%TEMP%\spydesk_version.txt" >nul
+if not errorlevel 1 goto :already_running
+curl -s -m 5 http://127.0.0.1:8000/ 2>nul | findstr /l /c:"SPY Options Desk" >nul
+if errorlevel 1 (
+    echo [ERROR] Another program is using port 8000. Close it and run start.bat again.
+    goto :fail
 )
+echo An older version of the app is still running - stopping it so the update is used...
+for /f "tokens=5" %%P in ('netstat -ano ^| findstr /r /c:":8000 .*LISTENING"') do taskkill /PID %%P /F >nul 2>&1
+timeout /t 3 >nul
+goto :not_running
+:already_running
+echo The app is already running. Opening it in your browser...
+start "" http://localhost:8000
+timeout /t 3 >nul
+exit /b 0
+:not_running
+echo Version !APPVER!
 
 rem ---------- 6. Ollama ----------
 where ollama >nul 2>&1

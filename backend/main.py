@@ -18,7 +18,7 @@ from fastapi.responses import HTMLResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 from . import calendar_service, catalyst_schedule, chat, event_results, forecast, volatility, learning, market_data, news_watch, scoring, storage, user_settings
-from .config import FRONTEND_DIR, settings
+from .config import APP_VERSION, FRONTEND_DIR, settings
 from .demo_data import sample_brief, sample_news_watch
 from .market_calendar import is_trading_day
 from .market_data import frame_technicals, get_daily, get_daily_now, intraday_chart, latest_quote
@@ -655,6 +655,7 @@ async def auto_scan_loop() -> None:
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
+    log.info("SPY Options Desk version %s", APP_VERSION)
     tasks = [asyncio.create_task(startup_tasks()), asyncio.create_task(quick_update_timer())]
     if not settings.demo_mode:
         tasks.append(asyncio.create_task(auto_scan_loop()))
@@ -744,15 +745,21 @@ async def quick_update():
     return {"started": True}
 
 
+@app.get("/api/version")
+async def version():
+    """start.bat checks this: an older copy still running after an update is restarted."""
+    return {"app": "SPY Options Desk", "version": APP_VERSION}
+
+
 @app.get("/api/settings")
 async def get_settings():
-    return user_settings.public()
+    return {**user_settings.public(), "app_version": APP_VERSION}
 
 
 @app.put("/api/settings")
 async def put_settings(changes: dict):
     try:
-        return user_settings.update(changes)
+        return {**user_settings.update(changes), "app_version": APP_VERSION}
     except (ValueError, TypeError) as exc:
         raise HTTPException(400, str(exc))
 

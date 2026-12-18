@@ -236,6 +236,9 @@ def get_events(days: int = 45, start: date | None = None) -> list[dict]:
     else:
         source = (storage.load("calendar") or {}).get("fetched_events", [])
     fetched = [e for e in source if start.isoformat() <= e["date"] <= end.isoformat()]
+    # filed by today's rules, not those of the version that saved them (e.g. Philly Fed as "fed")
+    fetched = [{**e, "category": _econ_category(e["title"])} if e.get("source") == "econ-feed" else e
+               for e in fetched]
     return attach([enrich(e) for e in _dedupe(computed_events(start, end) + fetched)])
 
 
