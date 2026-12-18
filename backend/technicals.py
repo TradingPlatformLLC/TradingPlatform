@@ -400,23 +400,21 @@ def analyze(df: pd.DataFrame, vix: pd.DataFrame | None = None, frame: str = "120
     if vix is not None and len(vix) >= 2:
         vix_level = float(vix["Close"].iloc[-1])
         vix_change = (vix_level / float(vix["Close"].iloc[-2]) - 1) * 100
-        if vix_level < 14:
-            base = 40
-        elif vix_level < 18:
-            base = 20
-        elif vix_level < 22:
-            base = -10
-        elif vix_level < 28:
-            base = -45
+        # A sliding scale through these points, not bands: VIX 17.9 and 18.1 score almost the same.
+        pts_at = ((12, 40), (16, 20), (20, -10), (25, -45), (30, -80))
+        if vix_level <= pts_at[0][0]:
+            base = float(pts_at[0][1])
+        elif vix_level >= pts_at[-1][0]:
+            base = float(pts_at[-1][1])
         else:
-            base = -80
-        vol_score = _clamp(base - vix_change * 3)
-        band = ("under 14" if vix_level < 14 else "14-18" if vix_level < 18 else "18-22" if vix_level < 22
-                else "22-28" if vix_level < 28 else "28 or more")
-        vol_why = [f"VIX level {vix_level:.2f} is in the {band} band: base {pts(base)} "
-                   "(under 14: +40, 14-18: +20, 18-22: -10, 22-28: -45, 28+: -80)",
-                   f"VIX changed {vix_change:+.1f}% from yesterday: -3 x change = {pts(-vix_change * 3)}"]
-        vol_why = total(vol_why, base - vix_change * 3, vol_score)
+            (x0, y0), (x1, y1) = next((a_, b_) for a_, b_ in zip(pts_at, pts_at[1:]) if a_[0] <= vix_level <= b_[0])
+            base = y0 + (y1 - y0) * (vix_level - x0) / (x1 - x0)
+        move = graded(-vix_change, 10, 40)  # VIX -10% -> +30, +10% -> -30, levels off at ±40
+        vol_score = _clamp(base + move)
+        vol_why = [f"VIX level {vix_level:.2f}: base {pts(base)} on a sliding scale "
+                   "(12: +40, 16: +20, 20: -10, 25: -45, 30+: -80)",
+                   f"VIX changed {vix_change:+.1f}% from yesterday: {pts(move)} of ±40 (falling VIX = less fear)"]
+        vol_why = total(vol_why, base + move, vol_score)
         vol_detail = f"VIX {vix_level:.2f} ({vix_change:+.1f}% d/d)"
         if vix_change >= 10:
             sig(f"VIX spiking {vix_change:+.1f}% – fear rising", "bearish")

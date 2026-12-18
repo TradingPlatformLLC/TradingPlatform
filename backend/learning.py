@@ -104,7 +104,11 @@ def _not_deleted(preds: list[dict]) -> list[dict]:
 
 
 def load_preds() -> list[dict]:
-    return _not_deleted(storage.load(PRED_KEY, []))
+    preds = _not_deleted(storage.load(PRED_KEY, []))
+    for p in preds:  # grades saved before the after-scan judging get it on reading (rejudge)
+        if p.get("outcome") and "judged_score" not in p["outcome"]:
+            rejudge(p["outcome"], p["overall"])
+    return preds
 
 
 def save_preds(preds: list[dict]) -> None:
@@ -229,8 +233,10 @@ def scan_timing(rec: dict) -> dict:
     if scanned < opened:
         return {"kind": "pre-open", "minutes_after_open": None, "session_left": 1.0}
     mins = (scanned - opened).total_seconds() / 60
+    ch, cm = market_close(date.fromisoformat(rec["target_date"]))  # 1:00 PM on a half day
+    length = (ch * 60 + cm) - (SESSION_OPEN[0] * 60 + SESSION_OPEN[1]) or SESSION_MINUTES
     return {"kind": "after-open", "minutes_after_open": round(mins),
-            "session_left": round(max(0.0, 1 - mins / SESSION_MINUTES), 3)}
+            "session_left": round(max(0.0, 1 - mins / length), 3)}
 
 
 def _news_times(cat: dict, target_date: str) -> dict:
@@ -431,21 +437,16 @@ def _outcome(rec: dict, close: float, start: float, end_date: str | None = None)
     ret = (close / start - 1) * 100
     em = (rec.get("expected_move_pct") or 1.0) * math.sqrt(h["days"])  # a week's normal move is ~sqrt(5) days'
     act = actual_score(ret, em)
-    pred = rec["overall"]
-    if abs(pred) < 20:
-        hit = abs(act) < 20
-    else:
-        hit = (pred > 0) == (ret > 0)
     # "prev_close" holds the starting price (the open for 0DTE), kept under that name for older screens.
     out = {"close": round(close, 2), "prev_close": round(start, 2), "return_pct": round(ret, 2),
-           "actual_score": act, "actual_label": label_for(act), "error": round(act - pred, 1),
-           "direction_hit": hit, "horizon": hz, "start": h["start"], "days": h["days"],
-           "end_date": end_date or rec["target_date"]}
+           "actual_score": act, "actual_label": label_for(act),
+           "horizon": hz, "start": h["start"], "days": h["days"], "end_date": end_date or rec["target_date"]}
     after = _after_scan(rec, close, start)
     if after:
         out["after_scan"] = after
+    rejudge(out, rec["overall"])
     target = (after or out)["actual_score"]
-    explained = surprise_explained(rec, pred, target)
+    explained = surprise_explained(rec, rec["overall"], target)
     if explained:
         out["surprise"] = {"score": rec["surprise"]["score"], "explained": explained,
                            "learned_on": round(target - explained, 1)}
@@ -469,6 +470,19 @@ def _after_scan(rec: dict, close: float, start: float) -> dict | None:
     ret = (close / base - 1) * 100
     return {"from": round(base, 2), "return_pct": round(ret, 2), "actual_score": actual_score(ret, em),
             "known_pct": round((base / start - 1) * 100, 2), "session_left": t["session_left"]}
+
+
+def rejudge(out: dict, pred: float) -> dict:
+    """Right or wrong, and the error: judged on the move still to come at the scan (the after-scan
+    move), like the learning and the input report, not on the whole day. A scan made after SPY had
+    already gapped or moved shouldn't get credit for calling a move it could already see.
+    `actual_score` / `return_pct` stay the whole window's (the "SPY move" column); `judged_score` /
+    `judged_pct` are what the prediction is graded on. Works on outcomes saved before this existed."""
+    a = out.get("after_scan")
+    js, jr = (a["actual_score"], a["return_pct"]) if a else (out["actual_score"], out["return_pct"])
+    out.update(judged_score=js, judged_pct=jr, judged_label=label_for(js), error=round(js - pred, 1),
+               direction_hit=_hit(pred, js, jr))
+    return out
 
 
 def judged_move(rec: dict) -> tuple[float, float] | None:
@@ -503,7 +517,8 @@ def preview(rec: dict, spy: pd.DataFrame, quote: dict | None, model: dict, now: 
         start, price, source = prev, float(quote["price"]), "pre-market"
     else:
         return None  # the day hasn't started trading yet
-    if source == "regular" and after.index[-1].date().isoformat() == today and (now.hour, now.minute) >= (16, 0):
+    if source == "regular" and after.index[-1].date().isoformat() == today and \
+            (now.hour, now.minute) >= market_close(now.date()):
         source = "closed"  # today's close, official once Yahoo settles it at 4:15 PM ET
     out = _outcome(rec, price, start, after.index[-1].date().isoformat() if len(after) else rec["target_date"])
     if h["days"] > 1:
@@ -535,13 +550,18 @@ def grade_charts(rec: dict, spy: pd.DataFrame, now: datetime) -> bool:
     """Fill in rec["chart_grades"] for every chart score whose horizon has finished. Returns True if
     anything new was graded."""
     grades = rec.setdefault("chart_grades", {})
+    if any("from" not in g for g in grades.values()):  # graded from the previous close before: grade again
+        grades.clear()
+        changed_old = True
+    else:
+        changed_old = False
     idx = [d.date().isoformat() for d in spy.index]
     if rec["target_date"] not in idx:
-        return False
+        return changed_old
     i = idx.index(rec["target_date"])
     if i == 0:
-        return False
-    changed = False
+        return changed_old
+    changed = changed_old
     for span, days in CHART_HORIZONS.items():
         score = chart_score(rec, span)
         if span in grades or score is None or i + days - 1 >= len(idx):
@@ -549,11 +569,14 @@ def grade_charts(rec: dict, spy: pd.DataFrame, now: datetime) -> bool:
         end = idx[i + days - 1]
         if not _day_complete(end, now):
             continue
-        prev, close = float(spy["Close"].iloc[i - 1]), float(spy["Close"].iloc[i + days - 1])
-        ret = (close / prev - 1) * 100
-        em = (rec.get("expected_move_pct") or 1.0) * math.sqrt(days)  # a week's normal move is ~sqrt(5) days'
+        close = float(spy["Close"].iloc[i + days - 1])
+        # From SPY's price at the scan, like the day's own grade: the chart already saw the move before it.
+        base = float(rec.get("spy_at_scan") or spy["Close"].iloc[i - 1])
+        ret = (close / base - 1) * 100
+        left = (days - 1) + scan_timing(rec)["session_left"]  # a week's normal move is ~sqrt(5) days'
+        em = (rec.get("expected_move_pct") or 1.0) * math.sqrt(max(left, 0.1))
         act = round(max(-100.0, min(100.0, ret / em * POINTS_PER_EXPECTED_MOVE)), 1)
-        grades[span] = {"score": score, "days": days, "end_date": end, "return_pct": round(ret, 2),
+        grades[span] = {"score": score, "days": days, "end_date": end, "from": round(base, 2), "return_pct": round(ret, 2),
                         "actual_score": act, "error": round(act - score, 1), "hit": _hit(score, act, ret)}
         changed = True
     return changed
@@ -1214,6 +1237,9 @@ def history_payload() -> dict:
         preds = [{**p, "preview": preview(p, spy, quote, model)} if not p["outcome"] and p["target_date"] <= today else p
                  for p in preds]
     # Timing and per-input grades for every prediction (worked out here for ones saved before these existed).
+    for p in preds:  # (sample days are built without it)
+        if p.get("outcome") and "judged_score" not in p["outcome"]:
+            rejudge(p["outcome"], p["overall"])
     preds = [{**p, "timing": p.get("timing") or scan_timing(p),
               "component_grades": p.get("component_grades") or component_grades(p)} for p in preds]
     return {"predictions": preds, "model": model, "stats": stats(preds),

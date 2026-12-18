@@ -1032,7 +1032,7 @@ function previewHtml(p, full) {  // the grade a waiting day would get if SPY clo
   const v = p.preview;
   const days = horizonDays(p), em = (p.expected_move_pct || 1) * Math.sqrt(days);
   const head = `<p>SPY is at <strong>${fmt(v.price, 2)}</strong> (${pctMove(v.return_pct)} vs the ${fmt(v.prev_close, 2)} ${startName(p)}, ${esc(previewSource(v))}${days > 1 && v.days_done != null ? `, ${v.days_done} of 5 trading days` : ""}).
-    If it ${days > 1 ? "ended the 5 days" : "closed"} there, the actual score would be <strong class="${tone(v.actual_score)}-text">${signed(v.actual_score)} ${esc(v.actual_label)}</strong>
+    If it ${days > 1 ? "ended the 5 days" : "closed"} there, the actual score would be <strong class="${tone(v.judged_score ?? v.actual_score)}-text">${signed(v.judged_score ?? v.actual_score)} ${esc(v.judged_label || v.actual_label)}</strong>${v.after_scan && Math.abs(v.after_scan.known_pct) >= 0.05 ? ` (the ${pct2(v.after_scan.return_pct)} after the scan)` : ""}
     against the predicted <strong class="${tone(p.overall)}-text">${signed(p.overall)}</strong>: error ${signed(v.error)} ·
     <span class="hit ${v.direction_hit ? "yes" : "no"}">${v.direction_hit ? "✓ right call" : "✗ wrong call"}</span>.</p>`;
   const rule = Math.abs(p.overall) < 20
@@ -1194,7 +1194,7 @@ function renderHistoryTab(h) {
     { key: "actual", label: "Actual market move", color: "#338ced", width: 2 },
   ];
   $("histLegend").innerHTML = series.map((s) => `<span><i style="background:${s.color}"></i>${s.label}</span>`).join("");
-  const rows = graded.map((p) => ({ date: p.target_date, predicted: p.overall, actual: p.outcome.actual_score }));
+  const rows = graded.map((p) => ({ date: p.target_date, predicted: p.overall, actual: p.outcome.judged_score ?? p.outcome.actual_score }));
   if (rows.length) lineChart($("histChart"), rows, series, { zeroLine: true, yDomain: [-100, 100], valueFmt: (v) => signed(v) });
   else $("histChart").innerHTML = "<div class='muted small' style='padding:40px 0'>No graded days yet. Run a full scan in pre-market or during the session; at the final grade time after the close (Settings → Final grade) it's graded against SPY's close and the weights start learning.</div>";
 
@@ -1242,7 +1242,7 @@ function renderHistoryTab(h) {
         : ` – not saved for this day${p.tech_frames_missing?.[s] ? `: ${p.tech_frames_missing[s]}` : ""}`}`;
     return `<span title="${esc(tip)}">${sc == null ? "<span class='muted'>–</span>" : `<span class="${tone(sc)}-text">${signed(sc)}</span>${mark}${late ? "<sup class='muted'>*</sup>" : ""}`}</span>`;
   }).join("")}</td>`;
-  $("predTable").innerHTML = `<tr><th>Day</th><th title="The day's forecast of SPY's close, made by the first full scan: % change from the previous close and the closing price. ✓/✗ = direction right or wrong at the close">Close forecast</th><th title="The learned day score (-100..100) that is graded and learned from">Day score</th><th title="Technical score on the 1 Day, 1 Week and 120 Sessions charts at scan time">Chart scores 1D · 1W · 120</th><th>SPY move</th><th>Actual</th><th>Error</th><th>Call</th></tr>` +
+  $("predTable").innerHTML = `<tr><th>Day</th><th title="The day's forecast of SPY's close, made by the first full scan: % change from the previous close and the closing price. ✓/✗ = direction right or wrong at the close">Close forecast</th><th title="The learned day score (-100..100) that is graded and learned from">Day score</th><th title="Technical score on the 1 Day, 1 Week and 120 Sessions charts at scan time">Chart scores 1D · 1W · 120</th><th>SPY move</th><th title="The move after the scan on the day-score scale (40 = one expected move): what the prediction is graded and learned on. For a scan before the open it leaves out the overnight gap it could already see">Actual</th><th title="Actual minus the day score">Error</th><th>Call</th></tr>` +
     (h.predictions.slice().reverse().slice(0, state.showAllPreds ? undefined : 60).map((p) => {
       predRegistry.set(p.target_date, p);
       const o = p.outcome;
@@ -1253,8 +1253,8 @@ function renderHistoryTab(h) {
         ${fcCell(p)}
         <td><strong class="${tone(p.overall)}-text">${signed(p.overall)}</strong> <span class="muted small">${esc(p.label)}</span></td>
         ${tfCell(p)}
-        <td>${pctMove(v.return_pct)} <span class="muted small">${esc(previewSource(v))}</span></td>
-        <td><strong class="${tone(v.actual_score)}-text">${signed(v.actual_score)}</strong> <span class="muted small">${esc(v.actual_label)}</span></td>
+        <td>${pctMove(v.return_pct)} <span class="muted small">${esc(previewSource(v))}</span>${afterScanNote(v)}</td>
+        <td>${judgedCell(v)}</td>
         <td>${signed(v.error)}</td>
         <td><span class="hit ${v.direction_hit ? "yes" : "no"} soft">${v.direction_hit ? "✓ on track" : "✗ off track"}</span></td></tr>`;
       }
@@ -1266,14 +1266,25 @@ function renderHistoryTab(h) {
         ${fcCell(p)}
         <td><strong class="${tone(p.overall)}-text">${signed(p.overall)}</strong> <span class="muted small">${esc(p.label)}</span></td>
         ${tfCell(p)}
-        <td>${o ? `${pctMove(o.return_pct)}${o.horizon === "0dte" ? ` <span class="muted small">open→close</span>` : o.days > 1 ? ` <span class="muted small">5 days</span>` : ""}` : `<span class='muted'>${horizonDays(p) > 1 ? "waiting for 5 days" : "waiting for close"}</span>`}</td>
-        <td>${o ? `<strong class="${tone(o.actual_score)}-text">${signed(o.actual_score)}</strong> <span class="muted small">${esc(o.actual_label)}</span>` : ""}</td>
+        <td>${o ? `${pctMove(o.return_pct)}${o.horizon === "0dte" ? ` <span class="muted small">open→close</span>` : o.days > 1 ? ` <span class="muted small">5 days</span>` : ""}${afterScanNote(o)}` : `<span class='muted'>${horizonDays(p) > 1 ? "waiting for 5 days" : "waiting for close"}</span>`}</td>
+        <td>${o ? judgedCell(o) : ""}</td>
         <td>${o ? signed(o.error) : ""}</td>
         <td>${o ? `<span class="hit ${o.direction_hit ? "yes" : "no"}">${o.direction_hit ? "✓ right" : "✗ wrong"}</span>` : ""}</td></tr>`;
     }).join("") || `<tr><td colspan="8" class="muted">No predictions yet – run a full scan during pre-market or the trading session.</td></tr>`)
     + (h.predictions.length > 60 && !state.showAllPreds
       ? `<tr><td colspan="8"><button class="btn" id="showAllPreds">Show all ${h.predictions.length} days</button></td></tr>` : "");
   if ($("showAllPreds")) $("showAllPreds").onclick = () => { state.showAllPreds = true; renderHistoryTab(state.hist); };
+}
+
+/* The score a day is graded on: the move after the scan (what the prediction couldn't see yet). */
+function judgedCell(o) {
+  const sc = o.judged_score ?? o.actual_score, lbl = o.judged_label || o.actual_label;
+  return `<strong class="${tone(sc)}-text">${signed(sc)}</strong> <span class="muted small">${esc(lbl)}</span>`;
+}
+function afterScanNote(o) {  // "· +0.31% after the scan" when part of the move was already known
+  const a = o.after_scan;
+  if (!a || Math.abs(a.known_pct) < 0.05) return "";
+  return `<div class="muted small" title="SPY had already moved ${pct2(a.known_pct)} when the scan ran, so the prediction is graded on the move after it">${pct2(a.return_pct)} after the scan</div>`;
 }
 
 const predRegistry = new Map();
@@ -1397,8 +1408,8 @@ function openPrediction(p, anchor) {
       : o.days > 1 ? `Over the 5 trading days to ${esc(shortDate(o.end_date))} SPY went from ${fmt(o.prev_close, 2)} to ${fmt(o.close, 2)}`
       : `SPY closed at ${fmt(o.close, 2)}`} (${o.return_pct >= 0 ? "+" : ""}${fmt(o.return_pct, 2)}%), an actual score of
        <strong class="${tone(o.actual_score)}-text">${signed(o.actual_score)} ${esc(o.actual_label)}</strong>.
-       Error ${signed(o.error)} · <span class="hit ${o.direction_hit ? "yes" : "no"}">${o.direction_hit ? "✓ right call" : "✗ wrong call"}</span></p>
-       ${o.after_scan && Math.abs(o.after_scan.known_pct) >= 0.05 ? `<p class="muted small">SPY had already moved ${o.after_scan.known_pct >= 0 ? "+" : ""}${fmt(o.after_scan.known_pct, 2)}% by the time of the scan (a reaction, not a prediction). After the scan SPY went ${o.after_scan.return_pct >= 0 ? "+" : ""}${fmt(o.after_scan.return_pct, 2)}% (actual ${signed(o.after_scan.actual_score)}) – that is what the learning and the input report judge.</p>` : ""}`
+       Graded on <strong class="${tone(o.judged_score ?? o.actual_score)}-text">${signed(o.judged_score ?? o.actual_score)}</strong>: error ${signed(o.error)} · <span class="hit ${o.direction_hit ? "yes" : "no"}">${o.direction_hit ? "✓ right call" : "✗ wrong call"}</span></p>
+       ${o.after_scan && Math.abs(o.after_scan.known_pct) >= 0.05 ? `<p class="muted small">SPY had already moved ${o.after_scan.known_pct >= 0 ? "+" : ""}${fmt(o.after_scan.known_pct, 2)}% by the time of the scan (a reaction, not a prediction). After the scan SPY went ${o.after_scan.return_pct >= 0 ? "+" : ""}${fmt(o.after_scan.return_pct, 2)}% (actual ${signed(o.after_scan.actual_score)}) – that is what the grade, the learning and the input report judge.</p>` : ""}`
       : p.preview ? `<p class="muted small"><span class="live-tag">so far</span> Not graded yet – this is where it stands right now.</p>${previewHtml(p, true)}`
       : `<p class="muted">Not graded yet – waiting for ${horizonDays(p) > 1 ? "the close 5 trading days on" : "the close on this day"}.</p>`}
     ${inputGradesHtml(p)}

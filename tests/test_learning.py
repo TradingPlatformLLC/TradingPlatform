@@ -619,3 +619,53 @@ def test_final_grade_pending_counts_today_from_the_close(tmp_path, monkeypatch):
     assert learning.final_grade_pending(dt(2026, 12, 16, 16, 5, tzinfo=learning.ET))        # closed, not graded
     monkeypatch.setattr(learning, "load_preds", lambda: [{"target_date": "2026-12-16", "outcome": {"x": 1}}])
     assert not learning.final_grade_pending(dt(2026, 12, 16, 19, 0, tzinfo=learning.ET))    # already graded
+
+
+def test_a_gap_seen_before_the_scan_is_not_credited_to_the_prediction():
+    """Pre-market scan with SPY already +1% (680 -> 686.8): the close at 685 is +0.7% on the day but
+    -0.26% after the scan. A bullish call is graded on the move it could still be right or wrong about."""
+    tech = {"score": 0.0, "price": 686.8, "indicators": {"vix": 15.87}}
+    learning.record_prediction({"categories": cats(geopolitics=90, inflation=90)}, tech, learning.load_model(),
+                               now=datetime(2026, 12, 15, 8, 0, tzinfo=ET))
+    learning.update(spy_frame(680, 685), data_is_real=True, now=datetime(2026, 12, 15, 17, 0, tzinfo=ET))
+    p = learning.load_preds()[0]
+    o = p["outcome"]
+    assert p["overall"] >= 20 and o["return_pct"] > 0           # SPY did close up on the day
+    assert o["judged_pct"] < 0 and o["direction_hit"] is False   # but fell after the bullish scan
+    assert o["error"] == round(o["judged_score"] - p["overall"], 1)
+    assert learning.stats(learning.load_preds())["all"]["hit_rate"] == 0.0
+
+
+def test_old_grades_are_rejudged_on_reading():
+    old = {"target_date": "2026-12-15", "scanned_at": "2026-12-15T08:00:00-05:00", "overall": 40, "categories": [],
+           "outcome": {"return_pct": 0.7, "actual_score": 28, "actual_label": "Bullish", "error": -12, "direction_hit": True,
+                       "after_scan": {"return_pct": -0.26, "actual_score": -10.4, "known_pct": 1.0, "session_left": 1.0}}}
+    storage.save("predictions", [old])
+    o = learning.load_preds()[0]["outcome"]
+    assert o["direction_hit"] is False and o["judged_score"] == -10.4 and o["error"] == -50.4
+
+
+def test_chart_grades_start_from_the_price_at_the_scan():
+    tech = {"score": 30.0, "price": 606.0, "indicators": {"vix": 15.87},
+            "components": [{"key": "trend", "name": "Trend", "score": 30.0, "weight": 1.0, "detail": ""}]}
+    learning.record_prediction({"categories": cats(geopolitics=0)}, tech, learning.load_model(),
+                               now=datetime(2026, 12, 15, 11, 0, tzinfo=ET))   # SPY already +1% at 11 AM
+    learning.update(spy_frame(600, 604), data_is_real=True, now=datetime(2026, 12, 15, 17, 0, tzinfo=ET))
+    g = learning.load_preds()[0]["chart_grades"]["120"]
+    assert g["from"] == 606.0 and g["return_pct"] < 0 and not g["hit"]   # +0.67% on the day, but down after
+
+
+def test_vix_part_has_no_cliffs():
+    import numpy as np
+    from backend.market_data import demo_series
+    from backend.technicals import analyze
+
+    df = demo_series("SPY", 300, seed=5)
+
+    def vol(level):
+        idx = df.index[-2:]
+        vix = pd.DataFrame({"Close": [level, level]}, index=idx)
+        return next(c.score for c in analyze(df, vix).components if c.key == "volatility")
+    assert abs(vol(17.9) - vol(18.1)) < 3        # was 30 points (+20 -> -10) across 18
+    assert vol(12) > vol(16) > vol(20) > vol(25) > vol(30)
+    assert np.isclose(vol(12), 40) and np.isclose(vol(35), -80)
