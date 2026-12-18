@@ -130,3 +130,45 @@ def test_a_garbled_saved_result_is_hidden_and_looked_up_again():
                                          "vs_forecast": "below", "source": "News headlines (read by the AI)"}})
     assert "result" not in event_results.attach([philly])[0]
     assert event_results.due([philly], datetime(2026, 12, 15, 10, 0, tzinfo=ET)) == [philly]
+
+
+PHILLY = {**RETAIL, "date": "2026-12-17", "title": "Philly Fed Manufacturing Index", "forecast": "12.3", "previous": "6.3"}
+PHILLY_NEWS = [{"title": t, "source": "Wire", "published": datetime(2026, 12, 17, 13, 40, tzinfo=timezone.utc), "url": "u"}
+               for t in ("Philly Fed Index Unexpectedly Decreases In December",
+                         "US jobless claims fall to 181,000 again as Philly Fed index slips to 2.3")]
+
+
+def test_a_garbled_number_is_asked_for_again(monkeypatch):
+    answers = [dict(found=True, actual="}", vs_forecast="below", summary="Factory activity slowed."),
+               dict(found=True, actual="2.3", vs_forecast="below", summary="", quote="")]
+    prompts = []
+
+    async def fake(system, prompt, cls):
+        prompts.append(prompt)
+        return cls(**answers[len(prompts) - 1])
+    monkeypatch.setattr(llm, "structured", fake)
+    r = asyncio.run(event_results.find_release(PHILLY, lambda q, d: PHILLY_NEWS))
+    assert r["status"] == "final" and r["actual"] == "2.3" and r["vs_forecast"] == "below"
+    assert r["summary"] == "Factory activity slowed."            # kept from the first answer
+    assert len(prompts) == 2 and "actual = '}'" in prompts[1]
+
+
+def test_the_quoted_headline_rescues_a_garbled_number_without_asking_again(monkeypatch):
+    calls = []
+
+    async def fake(system, prompt, cls):
+        calls.append(1)
+        return cls(found=True, actual="}", vs_forecast="below", summary="s",
+                   quote="Philly Fed Index Unexpectedly Decreases In December")   # no number in it
+    monkeypatch.setattr(llm, "structured", fake)
+    r = asyncio.run(event_results.find_release(PHILLY, lambda q, d: PHILLY_NEWS))
+    assert r["status"] == "pending" and len(calls) == 2           # quote had no number: asked again, still bad
+    news = [{**PHILLY_NEWS[0], "title": "Philly Fed index slips to 2.3 in December, well below the 12.3 expected"}]
+    calls.clear()
+
+    async def quoted(system, prompt, cls):
+        calls.append(1)
+        return cls(found=True, actual="}", vs_forecast="below", summary="s", quote=news[0]["title"])
+    monkeypatch.setattr(llm, "structured", quoted)
+    r = asyncio.run(event_results.find_release(PHILLY, lambda q, d: news))
+    assert r["status"] == "final" and r["actual"] == "2.3" and len(calls) == 1   # 12.3 (the forecast) and 2026-style years skipped
