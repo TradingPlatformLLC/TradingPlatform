@@ -121,3 +121,15 @@ def test_settings_and_test_button(monkeypatch):
     assert c.post("/api/notify/test", json={"topic": topic}).json()["sent"]
     assert sent == ["SPY +34 Bullish – Test"]
     assert c.post("/api/notify/test", json={"topic": "x"}).status_code == 400
+
+
+def test_a_phone_number_is_refused_with_a_plain_explanation(monkeypatch):
+    assert "phone number" in notify.topic_problem("(555) 123-4567")
+    assert "phone number" in notify.topic_problem("5551234567")
+    assert notify.topic_problem("spydesk-abc123") is None
+    c = TestClient(main.app)
+    r = c.put("/api/settings", json={"notify_topic": "5551234567"})
+    assert r.status_code == 400 and "Make one up" in r.json()["detail"]
+    monkeypatch.setattr(main, "build_dashboard", lambda: DASH)
+    monkeypatch.setattr(notify, "send", lambda *a, **k: None)
+    assert c.post("/api/notify/test", json={"topic": "spydesk-abc123"}).json()["url"] == "https://ntfy.sh/spydesk-abc123"

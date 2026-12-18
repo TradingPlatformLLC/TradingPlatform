@@ -42,6 +42,21 @@ STATE_KEY = "notify_state"
 ARROW = {"up": "▲", "down": "▼", "flat": "■"}
 
 
+def topic_problem(topic: str) -> str | None:
+    """Why a topic name won't work, in plain words (None if it's fine)."""
+    t = (topic or "").strip()
+    if re.fullmatch(r"[\d\s()+.-]{7,}", t):
+        return ("That looks like a phone number. ntfy doesn't use phone numbers: click Make one up, then "
+                "subscribe to that name in the ntfy app on your phone")
+    if not TOPIC_RE.match(t):
+        return "The topic name must be 6-64 letters, numbers, - or _ (no spaces)"
+    return None
+
+
+def topic_url(topic: str) -> str:
+    return f"{settings.ntfy_server.rstrip('/')}/{topic}"
+
+
 def new_topic() -> str:
     """A private topic name: hard to guess, easy to type into the phone app."""
     return "spydesk-" + "".join(secrets.choice(string.ascii_lowercase + string.digits) for _ in range(12))
@@ -49,9 +64,10 @@ def new_topic() -> str:
 
 def send(topic: str, title: str, message: str, tags: str = "", priority: int = 3) -> None:
     """Post one notification. Raises on failure (no internet, ntfy down, bad topic)."""
-    if not TOPIC_RE.match(topic or ""):
-        raise ValueError("the topic name must be 6-64 letters, numbers, - or _")
-    req = urllib.request.Request(f"{settings.ntfy_server.rstrip('/')}/{topic}", data=message.encode("utf-8"),
+    problem = topic_problem(topic)
+    if problem:
+        raise ValueError(problem)
+    req = urllib.request.Request(topic_url(topic), data=message.encode("utf-8"),
                                  method="POST", headers={"Title": _ascii(title), "Priority": str(priority),
                                                          "User-Agent": "spy-options-desk/1.0",
                                                          **({"Tags": tags} if tags else {})})
