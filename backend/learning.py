@@ -616,6 +616,19 @@ def final_grade_waiting(now: datetime | None = None) -> bool:
         or bool(surprise_due(now))
 
 
+def final_grade_pending(now: datetime | None = None) -> bool:
+    """After the close: does a day (today included, as soon as it has closed) still need its final
+    grade? Unlike final_grade_waiting, today counts from the close, not from the grade time, because a
+    full scan after the close is what brings the grade forward."""
+    now = (now or datetime.now(ET)).astimezone(ET)
+    today = now.date()
+
+    def closed(p):
+        d = date.fromisoformat(p["target_date"])
+        return d < today or (d == today and now >= _close_at(d))
+    return any(not p.get("outcome") and closed(p) for p in load_preds()) or bool(surprise_due(now))
+
+
 def _next_grade_time(now: datetime | None = None) -> datetime:
     """The next final grade: today's if it hasn't passed (on a trading day), else the next trading day's."""
     now = (now or datetime.now(ET)).astimezone(ET)

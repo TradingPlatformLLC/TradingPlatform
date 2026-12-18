@@ -1600,7 +1600,7 @@ function settingsHtml() {
     </div>
     <div class="set-group">
       <h4>Scans</h4>
-      <label class="set-row"><span>Full scan when the program starts<small>Skipped if one ran in the last hour</small></span>
+      <label class="set-row"><span>Full scan when the program starts<small>Skipped if one ran in the last hour. After the close only if today's final grade still needs saving</small></span>
         <input type="checkbox" data-set="scan_on_start" ${s.scan_on_start ? "checked" : ""}></label>
       <label class="set-row"><span>Scheduled full scan on trading days</span>
         <input type="checkbox" data-set="auto_scan_enabled" ${s.auto_scan_enabled ? "checked" : ""}></label>

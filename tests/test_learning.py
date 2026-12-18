@@ -607,3 +607,15 @@ def test_a_full_scan_after_the_close_moves_the_final_grade_earlier(tmp_path, mon
     assert learning.grade_time(d) == dt(2026, 12, 16, 16, 40, tzinfo=learning.ET)
     assert learning.grade_time(dt(2026, 12, 17, tzinfo=learning.ET).date()) == dt(2026, 12, 17, 18, 0, tzinfo=learning.ET)
     assert learning.request_early_grade(dt(2026, 12, 19, 17, 0, tzinfo=learning.ET)) is None  # Saturday
+
+
+def test_final_grade_pending_counts_today_from_the_close(tmp_path, monkeypatch):
+    from datetime import datetime as dt
+    from backend import storage
+    monkeypatch.setattr(storage, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(learning, "load_preds", lambda: [{"target_date": "2026-12-16"}])
+    monkeypatch.setattr(learning, "surprise_due", lambda now=None: [])
+    assert not learning.final_grade_pending(dt(2026, 12, 16, 15, 30, tzinfo=learning.ET))   # still open
+    assert learning.final_grade_pending(dt(2026, 12, 16, 16, 5, tzinfo=learning.ET))        # closed, not graded
+    monkeypatch.setattr(learning, "load_preds", lambda: [{"target_date": "2026-12-16", "outcome": {"x": 1}}])
+    assert not learning.final_grade_pending(dt(2026, 12, 16, 19, 0, tzinfo=learning.ET))    # already graded

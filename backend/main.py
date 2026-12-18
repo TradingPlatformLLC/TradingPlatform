@@ -573,9 +573,25 @@ def full_scan_is_fresh() -> bool:
 
 
 async def startup_tasks() -> None:
-    """Full scan when the program starts, unless one just ran (gear menu: "Full scan at start-up")."""
+    """Full scan when the program starts, unless one just ran (gear menu: "Full scan at start-up").
+    Outside pre-market and the session (evening, overnight, weekend) it only runs when a final grade
+    still needs saving (a full scan after the close does that first); otherwise just a quick update."""
     if user_settings.get()["scan_on_start"] and not settings.demo_mode:
-        if full_scan_is_fresh():
+        now = datetime.now(ET)
+        closed = learning.prediction_blocked(now)
+        if closed and latest_brief() and not await asyncio.to_thread(learning.final_grade_pending, now):
+            # evening, overnight, weekend: nothing to predict and no final grade to save
+            log.info("start-up: the market is closed and there's no final grade to save; no full scan")
+            scan_state.update(status="skipped", trigger="start-up", started_at=now.isoformat(),
+                              finished_at=now.isoformat(),
+                              message="Start-up: the market is closed, so no automatic full scan "
+                                      "(today's final grade is already saved, or there's none to save). "
+                                      "Click “Run full scan” if you want one anyway.")
+            await run_quick_update()
+        elif closed and latest_brief():
+            log.info("start-up: the market is closed, but a final grade is still waiting; running a full scan")
+            await run_scan_job("start-up")
+        elif full_scan_is_fresh():
             age = round(brief_age_minutes(latest_brief()))
             log.info("start-up: last full scan is %d minutes old; doing a quick update instead", age)
             now = datetime.now(ET).isoformat()
