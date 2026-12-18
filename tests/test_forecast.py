@@ -121,3 +121,16 @@ def test_ask_ai_sees_the_forecast_and_its_result():
     p["forecast"]["result"] = forecast.grade(p["forecast"], 604.2)
     text = "\n".join(chat._prediction_detail(p, {}))
     assert "CLOSE FORECAST" in text and "+0.60%" in text and "direction RIGHT" in text
+
+
+def test_formula_adds_the_score_to_the_move_already_made():
+    from datetime import datetime
+    from backend import forecast
+
+    assert forecast.formula_pct(0, 1.0, known_pct=1.0) == 1.0      # neutral score: stays where it is
+    assert forecast.formula_pct(40, 1.0) == 1.0                     # before any move: one expected move
+    assert forecast.formula_pct(40, 1.0, known_pct=1.0, session_left=0.25) == round((1.01 * 1.005 - 1) * 100, 2)
+    ET = forecast.ET
+    assert forecast.session_left(datetime(2026, 12, 15, 8, 0, tzinfo=ET)) == 1.0
+    assert forecast.session_left(datetime(2026, 12, 15, 12, 45, tzinfo=ET)) == 0.5
+    assert forecast.session_left(datetime(2026, 12, 24, 11, 15, tzinfo=ET)) == 0.5   # half day: 1 PM close

@@ -75,9 +75,27 @@ def expected_move_pct(tech: dict) -> float:
     return round(vix / math.sqrt(252), 3) if vix else 1.0
 
 
-def formula_pct(overall: float, em: float) -> float:
-    """The learned day score as a % move for the day (40 points = one expected move)."""
-    return round(max(-MAX_EM, min(MAX_EM, overall / POINTS_PER_EM)) * em, 2)
+def formula_pct(overall: float, em: float, known_pct: float = 0.0, session_left: float = 1.0) -> float:
+    """The learned day score as the day's % change from yesterday's close (40 points = one expected move).
+
+    The learning trains the score on the move still to come after the scan (learning._after_scan), so
+    the score is that remaining move, scaled to the part of the session still ahead (sqrt of it), on
+    top of the move already made by the scan (`known_pct`: overnight / pre-market / so far today)."""
+    rest = max(-MAX_EM, min(MAX_EM, overall / POINTS_PER_EM)) * em * math.sqrt(max(session_left, 0.0))
+    return round(((1 + known_pct / 100) * (1 + rest / 100) - 1) * 100, 2)
+
+
+def session_left(now: datetime) -> float:
+    """The share of today's regular session still ahead (1.0 before the open, 0 after the close)."""
+    from .market_calendar import market_close
+
+    now = now.astimezone(ET)
+    opened = now.replace(hour=9, minute=30, second=0, microsecond=0)
+    h, m = market_close(now.date())
+    closed = now.replace(hour=h, minute=m, second=0, microsecond=0)
+    if now <= opened:
+        return 1.0
+    return round(max(0.0, (closed - now) / (closed - opened)), 3)
 
 
 def direction_of(pct: float, em: float) -> str:
@@ -149,8 +167,9 @@ def build_prompt(brief: dict, tech: dict, technical_summary: str, events: list[d
         f"Yesterday's close: {prev}. SPY now: {tech['price']} ({tech['change_pct']:+.2f}% vs yesterday's close"
         f"{' – pre-market price' if tech.get('provisional') else ''}).\n"
         f"Normal daily move (VIX-implied, 1 expected move): ±{em:.2f}% = ±${prev * em / 100 if prev else 0:.2f}.\n\n"
-        f"## Learned day score: {overall:+.0f} ({scoring.label_for(overall)}); news {news:+.0f}. On the grading scale "
-        f"this alone points to about {formula_pct(overall, em):+.2f}% for the day.\n\n"
+        f"## Learned day score: {overall:+.0f} ({scoring.label_for(overall)}); news {news:+.0f}. The score is about "
+        f"the move still to come from here; with the {tech['change_pct']:+.2f}% already made, it alone points to "
+        f"about {formula_pct(overall, em, tech['change_pct'], session_left(now)):+.2f}% from yesterday's close.\n\n"
         f"## News categories (scored this morning)\n{cats}\n\n"
         f"## Daily briefing\n{brief.get('summary', '')[:2500]}\n\n"
         f"## Charts, volatility and the options market\n{technical_summary}\n\n"
@@ -198,7 +217,7 @@ async def make(brief: dict, tech: dict, technical_summary: str, events: list[dic
     overall = scoring.overall_score(news, tech_mix, b["news"], b["technicals"])
     ai = await ai_forecast(build_prompt(brief, tech, technical_summary, events, overall, news, model, history, now),
                            prev, em)
-    out = combine(ai, formula_pct(overall, em), prev, em, model)
+    out = combine(ai, formula_pct(overall, em, float(tech.get("change_pct") or 0.0), session_left(now)), prev, em, model)
     out.update(made_at=now.isoformat(), spy_at_forecast=tech["price"], day_score=overall, ai_ok=ai is not None)
     return out
 
