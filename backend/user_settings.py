@@ -51,6 +51,7 @@ CHART_DEFAULTS = {
     "prev_close": True,
     "ext_shading": True,
 }
+_MODEL = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._\-/]{0,80}(:[A-Za-z0-9._\-]{1,40})?$")
 _HHMM = re.compile(r"^([01]?\d|2[0-3]):([0-5]\d)$")
 
 
@@ -66,6 +67,7 @@ def defaults() -> dict:
         "incremental_scans": True,   # later scans of the day re-score only categories with new headlines
         "quick_update_minutes": int(settings.quick_update_minutes),
         "ai_thinking": settings.ollama_think in {"on", "true"},
+        "ai_model": "",              # Ollama model for scans and chat ("" = OLLAMA_MODEL from .env)
         "trade_style": "1-2dte",
         "grade_after_close_minutes": 15,
         "notify_topic": "",          # ntfy topic the phone subscribes to ("" = notifications off)
@@ -127,6 +129,11 @@ def update(changes: dict) -> dict:
     for key in ("auto_scan_enabled", "scan_on_start", "ai_thinking", "incremental_scans"):
         if key in changes:
             v[key] = bool(changes[key])
+    if "ai_model" in changes:
+        name = str(changes["ai_model"] or "").strip()
+        if name and not _MODEL.match(name):
+            raise ValueError("that doesn't look like an Ollama model name")
+        v["ai_model"] = "" if name == settings.ollama_model else name
     if "trade_style" in changes:
         if changes["trade_style"] not in TRADE_STYLES:
             raise ValueError("unknown trading style")

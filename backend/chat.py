@@ -17,6 +17,7 @@ from typing import AsyncIterator
 
 from .categories import CATEGORIES
 from .config import settings
+from .llm import model_name
 from .news_agent import SCORING_RUBRIC
 
 log = logging.getLogger(__name__)
@@ -572,7 +573,7 @@ async def stream_answer(messages: list[dict]) -> AsyncIterator[dict]:
     from . import llm
 
     think = llm._think_value()
-    base = dict(model=settings.ollama_model, stream=True, keep_alive="15m")
+    base = dict(model=model_name(), stream=True, keep_alive="15m")
     opts = lambda msgs: {"temperature": 0.3, "num_ctx": llm.context_size(),  # noqa: E731
                          "num_predict": _answer_room(msgs)}
     try:
@@ -598,8 +599,8 @@ async def stream_answer(messages: list[dict]) -> AsyncIterator[dict]:
             answer = result.get("text", "")
         if not answer.strip():
             yield {"type": "error", "message": "The model sent back an empty answer three times. Check that Ollama is "
-                                               f"running and that '{settings.ollama_model}' works (ollama run "
-                                               f"{settings.ollama_model}), then ask again."}
+                                               f"running and that '{model_name()}' works (ollama run "
+                                               f"{model_name()}), then ask again."}
             return
         for _ in range(MAX_CONTINUES):
             if not result.get("cut_off") or not answer.strip():
@@ -627,5 +628,5 @@ async def stream_answer(messages: list[dict]) -> AsyncIterator[dict]:
         if "connect" in text.lower() or "refused" in text.lower():
             text = f"Can't reach Ollama at {settings.ollama_host}. Make sure the Ollama app is running."
         elif "not found" in text.lower():
-            text = f"Ollama model '{settings.ollama_model}' isn't installed. Run: ollama pull {settings.ollama_model}"
+            text = f"Ollama model '{model_name()}' isn't installed. Run: ollama pull {model_name()}"
         yield {"type": "error", "message": text}

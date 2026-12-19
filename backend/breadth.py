@@ -41,8 +41,11 @@ _cache: dict = {}
 
 
 def _changes(symbols: list[str]) -> dict[str, dict]:
-    """{symbol: {"price", "prev_close", "change_pct"}} from Yahoo: the latest price (extended hours
-    included) against the last regular close before today. Two batch downloads for all symbols."""
+    """{symbol: {"price", "prev_close", "change_pct", "time"}} from Yahoo: the latest price (extended
+    hours included) against the close of the session before the latest one. Two batch downloads.
+
+    "The latest session" is today in New York time, or later for a market already trading tomorrow's
+    session in the US evening (Tokyo, Hong Kong; futures): its change is against its own previous close."""
     import pandas as pd
     import yfinance as yf
 
@@ -59,17 +62,21 @@ def _changes(symbols: list[str]) -> dict[str, dict]:
         try:
             d = daily[s]["Close"].dropna() if len(symbols) > 1 else daily["Close"].dropna()
             d.index = pd.to_datetime(d.index)
-            prev = d[[ix.date() < today for ix in d.index]]
+            ref_day = max(today, d.index[-1].date()) if len(d) else today
+            prev = d[[ix.date() < ref_day for ix in d.index]]
             if prev.empty:
                 continue
             prev_close = float(prev.iloc[-1])
-            last = float(d.iloc[-1])
-            m = minute[s]["Close"].dropna() if len(symbols) > 1 else minute["Close"].dropna()
+            last, when = float(d.iloc[-1]), None
+            try:
+                m = minute[s]["Close"].dropna() if len(symbols) > 1 else minute["Close"].dropna()
+            except KeyError:
+                m = pd.Series(dtype=float)
             if not m.empty:
-                last = float(m.iloc[-1])
+                last, when = float(m.iloc[-1]), pd.Timestamp(m.index[-1]).isoformat()
             if prev_close > 0 and not math.isnan(last):
                 out[s] = {"price": round(last, 3), "prev_close": round(prev_close, 3),
-                          "change_pct": round((last / prev_close - 1) * 100, 3)}
+                          "change_pct": round((last / prev_close - 1) * 100, 3), "time": when}
         except Exception as exc:  # one bad symbol doesn't spoil the rest
             log.warning("breadth: no usable data for %s (%s)", s, exc)
     return out

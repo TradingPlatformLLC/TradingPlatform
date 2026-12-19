@@ -467,3 +467,12 @@ table.kv td:last-child { text-align: right; }
 .holdings td { padding: 5px 0; }
 .holdings td.num + td.num { padding-left: 14px; }
 #holdingsNote { margin-top: 8px; line-height: 1.5; }
+
+.holdings tr.group-row td { padding-top: 10px; font-size: 11px; text-transform: uppercase; letter-spacing: .04em;
+  color: var(--text-secondary); border-bottom: none; }
+
+table.kv.timeline td { vertical-align: top; padding: 6px 8px; }
+table.kv.timeline td.num { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+
+#aiModels .bar { height: 6px; border-radius: 3px; background: var(--border); margin: 4px 0; overflow: hidden; }
+#aiModels .bar span { display: block; height: 100%; background: var(--accent, #4c8dff); transition: width .4s; }
