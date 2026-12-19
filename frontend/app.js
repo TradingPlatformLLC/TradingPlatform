@@ -112,6 +112,29 @@ document.querySelectorAll("#dashSpan button").forEach((b) => b.addEventListener(
 // Volatility regime (are options cheap or expensive?) and the market's own expected move (the ATM straddle).
 const PREMIUM_TEXT = { rich: "Options rich", cheap: "Options cheap", fair: "Options fairly priced", unknown: "Premium unknown" };
 const TERM_TEXT = { contango: "calm curve (contango)", flat: "flat curve", backwardation: "INVERTED curve – stress", unknown: "" };
+/* The 10 biggest SPY holdings: price and today's move (pre-market included), biggest first. */
+function renderHoldings(b) {
+  const q = b?.quotes || {};
+  const syms = Object.keys(b?.weights || {}).filter((s) => q[s]);
+  $("holdingsCard").hidden = !syms.length;
+  if (!syms.length) return;
+  const w = b.weights, total = syms.reduce((a, s) => a + w[s], 0);
+  $("holdingsTable").innerHTML = syms.map((s) => {
+    const c = q[s].change_pct;
+    return `<tr title="${esc(b.names?.[s] || s)} · about ${fmt(w[s], 1)}% of SPY · previous close ${fmt(q[s].prev_close, 2)}">
+      <td><strong>${esc(s)}</strong> <span class="muted small">${esc(b.names?.[s] || "")}</span></td>
+      <td class="num">$${fmt(q[s].price, 2)}</td>
+      <td class="num"><strong class="${c > 0 ? "bull" : c < 0 ? "bear" : "muted"}-text">${pct2(c)}</strong></td></tr>`;
+  }).join("");
+  const avg = syms.reduce((a, s) => a + q[s].change_pct * w[s], 0) / total;
+  const up = syms.filter((s) => q[s].change_pct > 0).length;
+  $("holdingsNote").innerHTML = [`Together (size-weighted): <strong class="${avg >= 0 ? "bull" : "bear"}-text">${pct2(avg)}</strong> · ${up} of ${syms.length} up`,
+    b.rsp_change_pct != null ? `Typical S&P stock (RSP): ${pct2(b.rsp_change_pct)}` : "",
+    b.yield_change_bp != null ? `${esc(b.yield_name || "2-year")} yield ${fmt(b.yield, 2)}% (${b.yield_change_bp >= 0 ? "+" : ""}${fmt(b.yield_change_bp, 0)} bp)` : ""]
+    .filter(Boolean).join(" · ");
+  $("holdingsAsOf").textContent = b.fetched_at ? `${b.source === "demo" ? "sample · " : ""}${fmtTime(b.fetched_at)}` : "";
+}
+
 function renderVol(t) {
   const v = t.vol_regime, s = t.straddle;
   $("volCard").hidden = !v && !s;
@@ -209,6 +232,7 @@ function renderDashboard(d) {
     ? `VIX-based expected move today: <strong>±$${fmt(em.daily, 2)}</strong> (${fmt(em.daily_range[0], 2)} – ${fmt(em.daily_range[1], 2)}) · week ±$${fmt(em.weekly, 2)}`
     : "";
   renderVol(t);
+  renderHoldings(t.breadth);
   list($("biasCautions"), b.cautions);
   if (!b.cautions.length) $("biasCautions").innerHTML = "";
   $("biasDisclaimer").textContent = b.disclaimer;

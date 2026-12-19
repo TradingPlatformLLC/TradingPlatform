@@ -461,3 +461,9 @@ table.kv td:last-child { text-align: right; }
   border: 1px solid #3a3b3f; border-radius: 8px; box-shadow: 0 8px 24px rgba(0, 0, 0, .5); color: var(--text-primary);
   font-size: 12px; line-height: 1.45; pointer-events: none; }
 .tip[hidden] { display: none; }
+
+/* SPY top 10 holdings (dashboard) */
+.holdings td.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.holdings td { padding: 5px 0; }
+.holdings td.num + td.num { padding-left: 14px; }
+#holdingsNote { margin-top: 8px; line-height: 1.5; }
