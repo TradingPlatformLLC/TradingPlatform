@@ -61,8 +61,14 @@ document.querySelectorAll(".tab").forEach((b) => b.addEventListener("click", () 
   document.querySelectorAll(".tabpane").forEach((p) => p.classList.toggle("active", p.id === `tab-${b.dataset.tab}`));
   if (b.dataset.tab === "spy" && state.dash) renderSpy(state.dash.technicals);
   if (b.dataset.tab === "calendar") loadCalendar();
-  if (b.dataset.tab === "history") loadHistory();
+  if (b.dataset.tab === "history" || b.dataset.tab === "learning") loadHistory();
 }));
+
+function gotoTab(name) { document.querySelector(`.tab[data-tab="${name}"]`)?.click(); }
+document.addEventListener("click", (ev) => {
+  const g = ev.target.closest("[data-goto]");
+  if (g) gotoTab(g.dataset.goto);
+});
 
 const state = { dash: null, cal: null, calMonth: null };
 
@@ -77,7 +83,7 @@ async function loadDashboard() {
     }
     renderDashboard(d);
     if (document.querySelector('.tab.active').dataset.tab === "spy") renderSpy(d.technicals);
-    if (document.querySelector('.tab.active').dataset.tab === "history") loadHistory();  // keeps the "so far" grade current
+    if (["history", "learning"].includes(document.querySelector('.tab.active').dataset.tab)) loadHistory();  // keeps the "so far" grade current
   } catch (e) {
     showError(`Could not load dashboard: ${e.message}`);
   }
@@ -148,6 +154,30 @@ function renderPositioning(p) {
     }).join("")}</div>` : "";
   $("posNote").textContent = "Estimated from the free SPY option chain (expiries in the next 7 days). Open interest is the previous day's, and it can't tell who bought or sold, so treat these as guides, not certainties.";
   $("posAsOf").textContent = p.fetched_at ? `${p.source === "demo" ? "sample · " : ""}${fmtTime(p.fetched_at)}` : "";
+}
+
+/* The dashboard's one-card summary of the Markets page. */
+function renderGlance(t) {
+  const items = [];
+  const v = t.vol_regime, p = t.positioning, b = t.breadth;
+  const w = Object.fromEntries((t.world?.markets || []).map((r) => [r.symbol, r]));
+  const col = (x) => (x > 0 ? "bull" : x < 0 ? "bear" : "muted");
+  if (w["ES=F"] || w["NQ=F"]) {
+    items.push(["Futures", [["ES=F", "S&P"], ["NQ=F", "Nasdaq"]].filter(([s]) => w[s])
+      .map(([s, n]) => `${n} <strong class="${col(w[s].change_pct)}-text">${pct2(w[s].change_pct)}</strong>`).join(" · ")]);
+  }
+  if (v) items.push(["VIX", `<strong>${fmt(v.vix, 1)}</strong>${v.premium ? ` · ${esc(PREMIUM_TEXT[v.premium] || v.premium)}` : ""}`]);
+  if (p?.regime) {
+    items.push(["Dealer gamma", `<strong class="${p.regime === "long" ? "bull" : "bear"}-text">${p.regime === "long" ? "Long (calmer)" : "Short (jumpier)"}</strong>`
+      + (p.put_wall && p.call_wall ? ` · walls ${fmt(p.put_wall, 0)} / ${fmt(p.call_wall, 0)}` : "")]);
+  }
+  const q = b?.quotes || {}, syms = Object.keys(b?.weights || {}).filter((s) => q[s]);
+  if (syms.length) {
+    const up = syms.filter((s) => q[s].change_pct > 0).length;
+    items.push(["Top 10 holdings", `<strong class="${col(up - syms.length / 2)}-text">${up} of ${syms.length} up</strong>`]);
+  }
+  $("glanceCard").hidden = !items.length;
+  $("glance").innerHTML = items.map(([k, val]) => `<div class="glance-row"><span class="muted">${k}</span><span>${val}</span></div>`).join("");
 }
 
 function renderWorld(w) {
@@ -291,6 +321,7 @@ function renderDashboard(d) {
   renderVol(t);
   renderHoldings(t.breadth);
   renderWorld(t.world);
+  renderGlance(t);
   renderPositioning(t.positioning);
   list($("biasCautions"), b.cautions);
   if (!b.cautions.length) $("biasCautions").innerHTML = "";
@@ -1670,7 +1701,7 @@ async function pollScan() {
   else $("errorBanner").hidden = true;
   await loadDashboard();
   const tab = document.querySelector(".tab.active").dataset.tab;
-  if (tab === "history") loadHistory();
+  if (tab === "history" || tab === "learning") loadHistory();
   if (tab === "calendar") loadCalendar();
 }
 
@@ -1991,7 +2022,7 @@ window.addEventListener("resize", () => {
    sent with the conversation so far and the page you're on; the server adds a fresh snapshot of every
    score and the exact rules behind it. The answer streams in as it's written. */
 const CHAT_KEY = "askAiChat";
-const PAGE_NAMES = { dashboard: "Dashboard", spy: "SPY Analysis", calendar: "Calendar", history: "Score History" };
+const PAGE_NAMES = { dashboard: "Dashboard", spy: "SPY Analysis", markets: "Markets", calendar: "Calendar", history: "Score History", learning: "Learning" };
 const chat = { messages: [], busy: false, abort: null };
 try { chat.messages = JSON.parse(localStorage.getItem(CHAT_KEY) || "[]").slice(-30); } catch { chat.messages = []; }
 const currentPage = () => document.querySelector(".tab.active")?.dataset.tab || "dashboard";
@@ -2028,7 +2059,14 @@ function chatSuggestions() {
     s.push("Which support and resistance levels matter most today?");
   } else if (page === "history") {
     s.push("How accurate have the predictions been, and is it improving?");
+    s.push("Which days did the forecast miss most, and why?");
+  } else if (page === "learning") {
     s.push("What has the learning changed so far, and why?");
+    s.push("Which inputs have actually predicted SPY best?");
+  } else if (page === "markets") {
+    s.push("What do the futures and world markets say about today's open?");
+    s.push("What does the options positioning mean for how SPY may move today?");
+    s.push("Are options cheap or expensive right now?");
   } else if (page === "calendar") {
     s.push("Which upcoming events could move SPY the most?");
   } else {

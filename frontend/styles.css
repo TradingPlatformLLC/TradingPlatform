@@ -492,3 +492,11 @@ table.kv.timeline td.num { text-align: right; white-space: nowrap; font-variant-
 .gex-row.spot { background: var(--surface-2); border-radius: 4px; }
 .gex-tag { font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #posNote { margin-top: 8px; }
+
+/* Markets at a glance (dashboard) */
+.glance { display: flex; flex-direction: column; }
+.glance-row { display: flex; justify-content: space-between; gap: 12px; padding: 6px 0; border-bottom: 1px solid var(--border); font-size: 13px; }
+.glance-row:last-child { border-bottom: none; }
+.link-btn { background: none; border: none; color: var(--accent); font: inherit; font-size: 12px; cursor: pointer; padding: 0; }
+.link-btn:hover { text-decoration: underline; }
+#tab-learning .chart-grades-card, #tab-learning .inputs-card { margin-bottom: 16px; }
