@@ -114,6 +114,42 @@ const PREMIUM_TEXT = { rich: "Options rich", cheap: "Options cheap", fair: "Opti
 const TERM_TEXT = { contango: "calm curve (contango)", flat: "flat curve", backwardation: "INVERTED curve – stress", unknown: "" };
 /* Overnight futures, Asia, Europe, oil, gold, the dollar, the 10-year yield, bitcoin: grouped, with
    each market's change from its previous close (yields in basis points). */
+/* Dealer gamma, walls, max pain, put/call and skew, estimated from the free SPY option chain. */
+function renderPositioning(p) {
+  $("posCard").hidden = !p?.regime;
+  if (!p?.regime) return;
+  const bn = (x) => `${x >= 0 ? "+" : "−"}$${fmt(Math.abs(x), 1)}B`;
+  const row = (label, tip, val, cls = "") => `<tr><td>${label}${info(tip)}</td><td class="num"><strong class="${cls}">${val}</strong></td></tr>`;
+  const long = p.regime === "long";
+  $("posTable").innerHTML = [
+    row("Dealer gamma", "Long gamma: dealers sell rallies and buy dips, which damps moves and pins SPY near big strikes. Short gamma: they chase moves, so moves can run further and faster. In dollars of SPY they'd trade for a 1% move.",
+      `${long ? "Long" : "Short"} · ${bn(p.net_gex_bn)}`, long ? "bull-text" : "bear-text"),
+    p.flip ? row("Gamma flip", "The SPY price where dealer gamma changes sign. Above it is the calmer side, below it the jumpier side.",
+      `${fmt(p.flip, 0)} <span class="muted">(SPY ${p.above_flip ? "above" : "below"})</span>`) : "",
+    p.call_wall ? row("Call wall", "The strike above SPY with the most call gamma. Often acts as resistance for short-dated trading.", fmt(p.call_wall, 0)) : "",
+    p.put_wall ? row("Put wall", "The strike below SPY with the most put gamma. Often acts as support.", fmt(p.put_wall, 0)) : "",
+    p.max_pain ? row("Max pain", `The price where the ${p.max_pain_expiry} options would pay out the least in total. SPY sometimes drifts toward it into expiry.`, fmt(p.max_pain, 0)) : "",
+    p.pcr_oi != null ? row("Put/call ratio", "Puts against calls by open interest (and today's volume). Very high = heavily hedged or fearful; low = complacent.",
+      `${fmt(p.pcr_oi, 2)}${p.pcr_volume != null ? ` <span class="muted">· vol ${fmt(p.pcr_volume, 2)}</span>` : ""}`) : "",
+    p.skew != null ? row("Put skew", "How much more a put 1.5% out of the money costs than the same-distance call, in volatility points. Higher = more demand for crash protection.",
+      `${p.skew >= 0 ? "+" : ""}${fmt(p.skew, 1)} pts`) : "",
+  ].join("");
+  const st = p.strikes || [];
+  const max = Math.max(...st.map((s) => Math.abs(s.net)), 1);
+  const near = st.length ? st.reduce((a, b) => (Math.abs(b.strike - p.spot) < Math.abs(a.strike - p.spot) ? b : a)).strike : null;
+  const mark = (k) => [k === p.call_wall && "call wall", k === p.put_wall && "put wall", k === p.max_pain && "max pain"].filter(Boolean).join(", ");
+  $("posChart").innerHTML = st.length ? `<div class="gex-head muted small"><span>← dealers short gamma</span><span>Net gamma by strike</span><span>long gamma →</span></div>
+    <div class="gex">${st.slice().reverse().map((s) => {
+      const w = (Math.abs(s.net) / max) * 50, tag = mark(s.strike);
+      const tip = `${fmt(s.strike, 0)}: net ${bn(s.net / 1e9)} per 1% · call OI ${s.call_oi.toLocaleString()} · put OI ${s.put_oi.toLocaleString()}${tag ? ` · ${tag}` : ""}`;
+      return `<div class="gex-row${s.strike === near ? " spot" : ""}" title="${esc(tip)}"><span class="gex-k">${fmt(s.strike, 0)}</span>
+        <span class="gex-track"><span class="gex-bar ${s.net >= 0 ? "pos" : "neg"}" style="${s.net >= 0 ? `left:50%` : `right:50%`};width:${w}%"></span></span>
+        <span class="gex-tag muted">${s.strike === near ? "◀ SPY" : esc(tag)}</span></div>`;
+    }).join("")}</div>` : "";
+  $("posNote").textContent = "Estimated from the free SPY option chain (expiries in the next 7 days). Open interest is the previous day's, and it can't tell who bought or sold, so treat these as guides, not certainties.";
+  $("posAsOf").textContent = p.fetched_at ? `${p.source === "demo" ? "sample · " : ""}${fmtTime(p.fetched_at)}` : "";
+}
+
 function renderWorld(w) {
   const rows = w?.markets || [];
   $("worldCard").hidden = !rows.length;
@@ -255,6 +291,7 @@ function renderDashboard(d) {
   renderVol(t);
   renderHoldings(t.breadth);
   renderWorld(t.world);
+  renderPositioning(t.positioning);
   list($("biasCautions"), b.cautions);
   if (!b.cautions.length) $("biasCautions").innerHTML = "";
   $("biasDisclaimer").textContent = b.disclaimer;

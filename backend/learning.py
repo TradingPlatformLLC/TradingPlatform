@@ -417,6 +417,8 @@ def _frame_record(f: dict) -> dict:
 
 
 VOL_KEYS = ("vix", "vix9d", "vix3m", "vvix", "rv10", "rv20", "iv_rv_spread", "premium", "vix_rank", "term_ratio", "term")
+POSITIONING_KEYS = ("net_gex_bn", "regime", "flip", "above_flip", "call_wall", "put_wall", "magnet", "max_pain",
+                    "pcr_oi", "pcr_volume", "skew")
 STRADDLE_KEYS = ("expiry", "strike", "price", "move_pct", "range", "vix_move", "ratio", "priced_by")
 
 
@@ -457,6 +459,7 @@ def make_prediction(brief: dict, tech: dict, model: dict, now: datetime) -> dict
         # own expected move at scan time, so it can later be seen which regimes the scores work in.
         "vol_regime": {k: (tech.get("vol_regime") or {}).get(k) for k in VOL_KEYS} if tech.get("vol_regime") else None,
         "straddle": {k: (tech.get("straddle") or {}).get(k) for k in STRADDLE_KEYS} if tech.get("straddle") else None,
+        "positioning": {k: tech["positioning"].get(k) for k in POSITIONING_KEYS} if tech.get("positioning") else None,
         "outcome": None,
         "learned": False,
     }

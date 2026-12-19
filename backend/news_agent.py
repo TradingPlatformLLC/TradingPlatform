@@ -180,14 +180,15 @@ async def _score_category(cat: Category, now: datetime, sem: asyncio.Semaphore, 
     t0 = time.monotonic()
     market_txt = ""
     if cat.key == MARKET_NUMBERS_FOR:  # the overnight futures / world markets as numbers (world.py)
-        from . import world
+        from . import positioning, world
 
         got = await asyncio.gather(asyncio.to_thread(news_sources.collect, cat), asyncio.to_thread(world.fetch),
-                                   return_exceptions=True)
+                                   asyncio.to_thread(positioning.fetch), return_exceptions=True)
         if isinstance(got[0], BaseException):
             raise got[0]
         items, errors = got[0]
         lines = [] if isinstance(got[1], BaseException) else world.summary_lines(got[1])
+        lines += [] if isinstance(got[2], BaseException) else positioning.summary_lines(got[2])
         if lines:
             market_txt = ("\n".join(lines) + "\nThese numbers are live market data: trust them over older headlines. "
                           "Futures and overseas markets moving together is a stronger signal than one alone.\n\n")

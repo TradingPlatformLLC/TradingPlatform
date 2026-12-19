@@ -476,3 +476,19 @@ table.kv.timeline td.num { text-align: right; white-space: nowrap; font-variant-
 
 #aiModels .bar { height: 6px; border-radius: 3px; background: var(--border); margin: 4px 0; overflow: hidden; }
 #aiModels .bar span { display: block; height: 100%; background: var(--accent, #4c8dff); transition: width .4s; }
+
+/* options positioning: net dealer gamma by strike, a diverging bar from the middle */
+.gex-head { display: flex; justify-content: space-between; margin: 10px 0 4px; }
+.gex { display: flex; flex-direction: column; gap: 2px; }
+.gex-row { display: grid; grid-template-columns: 40px 1fr 74px; align-items: center; gap: 8px; font-size: 12px; font-variant-numeric: tabular-nums; }
+.gex-row.spot .gex-k { color: var(--text-primary); font-weight: 600; }
+.gex-k { color: var(--text-secondary); text-align: right; }
+.gex-track { position: relative; height: 8px; }
+.gex-track::before { content: ""; position: absolute; left: 50%; top: -1px; bottom: -1px; width: 1px; background: var(--border); }
+.gex-bar { position: absolute; top: 0; height: 8px; min-width: 1px; }
+.gex-bar.pos { background: var(--bull); border-radius: 0 4px 4px 0; }
+.gex-bar.neg { background: var(--bear); border-radius: 4px 0 0 4px; }
+.gex-row:hover .gex-bar { filter: brightness(1.25); }
+.gex-row.spot { background: var(--surface-2); border-radius: 4px; }
+.gex-tag { font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#posNote { margin-top: 8px; }

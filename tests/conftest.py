@@ -12,3 +12,14 @@ def no_breadth_download(monkeypatch):
         raise OSError("no network in tests")
     monkeypatch.setattr(breadth, "_changes", offline)
     breadth._cache.clear()
+
+
+@pytest.fixture(autouse=True)
+def no_option_chain_download(monkeypatch):
+    """Tests never download the SPY option chain for the positioning estimate."""
+    from backend import positioning
+
+    def offline(now):
+        raise OSError("no network in tests")
+    monkeypatch.setattr(positioning, "_download", offline)
+    positioning._cache.clear()
