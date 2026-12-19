@@ -17,7 +17,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.responses import HTMLResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import breadth, calendar_service, catalyst_schedule, chat, notify, event_results, forecast, volatility, learning, market_data, news_watch, scoring, storage, user_settings
+from . import breadth, world, calendar_service, catalyst_schedule, chat, notify, event_results, forecast, volatility, learning, market_data, news_watch, scoring, storage, user_settings, llm, ai_models
 from .config import APP_VERSION, FRONTEND_DIR, settings
 from .demo_data import sample_brief, sample_news_watch
 from .market_calendar import is_trading_day, market_close
@@ -55,6 +55,12 @@ def spy_technicals(force: bool = False) -> dict:
             lead = {}
     report = analyze(spy, vix, breadth=lead).to_dict()
     report["breadth"] = lead
+    report["world"] = None
+    if src != "demo" or settings.demo_mode:
+        try:  # overnight futures, Asia, Europe, oil, the dollar, yields (world.py)
+            report["world"] = world.fetch(force) or None
+        except Exception:
+            log.exception("world markets failed")
     report["data_source"] = src
     report["provisional"] = provisional
     report["computed_at"] = datetime.now(ET).isoformat()
@@ -154,6 +160,7 @@ def technical_summary(t: dict, model: dict | None = None) -> str:
     lines += volatility.summary_lines(t.get("vol_regime"), t.get("straddle"))
     if breadth.summary_line(t.get("breadth")):
         lines.append(breadth.summary_line(t.get("breadth")))
+    lines += world.summary_lines(t.get("world"))
     return "\n".join(lines)
 
 
@@ -280,7 +287,7 @@ def build_dashboard() -> dict:
         "as_of": datetime.now(ET).isoformat(),
         "market_open_today": is_trading_day(today),
         "demo_mode": settings.demo_mode,
-        "model": f"Ollama · {settings.ollama_model}",
+        "model": f"Ollama · {llm.model_name()}",
         "overall": {
             "score": overall,
             "label": scoring.label_for(overall),
@@ -337,7 +344,7 @@ async def run_scan_job(trigger: str = "manual") -> None:
         return
     scan_state.update(running=True, status="running", step=0, total=0, message="Starting scan", error=None,
                       trigger=trigger, history_kept_from=None, timing=None, filled=[], not_saved=None, results_found=None,
-                      forecast=None, saving=False, final_graded=None, final_grade_at=None, started_at=datetime.now(ET).isoformat(), finished_at=None)
+                      forecast=None, saving=False, final_graded=None, final_grade_at=None, checkpoint=None, started_at=datetime.now(ET).isoformat(), finished_at=None)
     task = asyncio.create_task(_scan_work(trigger))
     _scan_task["task"] = task
     try:
@@ -449,6 +456,7 @@ async def _scan_work(trigger: str) -> None:
                 scan_state["not_saved"] = rec.get("reason")  # evening, weekend or holiday: no prediction
             if rec and rec.get("kept"):
                 scan_state["history_kept_from"] = rec.get("scanned_at")
+                scan_state["checkpoint"] = bool(rec.get("checkpoint"))
                 scan_state["filled"] = rec.get("filled") or []  # chart scores the first scan was missing
             asyncio.create_task(notify_after_scan(rec))  # phone notification, never holds up the scan
         scan_state.update(step=scan_state["total"] or 1, total=scan_state["total"] or 1,
@@ -881,6 +889,20 @@ def _settings_out(values: dict) -> dict:
     nxt = next_auto_scan(datetime.now(ET), user_settings.get(), auto_state["last_run"])
     return {**values, "app_version": APP_VERSION, "next_auto_scan": nxt.isoformat() if nxt else None,
             "notify_status": notify_state}
+
+
+@app.get("/api/ai/models")
+async def ai_models_list():
+    """Installed Ollama models, the one in use, and the suggested bigger one (Settings → AI)."""
+    return await ai_models.overview()
+
+
+@app.post("/api/ai/pull")
+async def ai_models_pull(body: dict):
+    try:
+        return ai_models.start_pull(str((body or {}).get("model") or ""))
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
 
 
 @app.post("/api/notify/test")

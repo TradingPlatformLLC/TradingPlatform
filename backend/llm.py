@@ -27,6 +27,13 @@ def _client():
     return AsyncClient(host=settings.ollama_host)
 
 
+def model_name() -> str:
+    """The model scans and chat use: the one picked in Settings → AI, else OLLAMA_MODEL."""
+    from . import user_settings
+
+    return user_settings.get().get("ai_model") or settings.ollama_model
+
+
 async def check_ready() -> None:
     """Fail fast with a helpful message if Ollama isn't running or the model isn't pulled."""
     try:
@@ -36,7 +43,7 @@ async def check_ready() -> None:
             f"Can't reach Ollama at {settings.ollama_host}. Start the Ollama app (or run `ollama serve`)."
         ) from exc
     names = {m.model for m in listing.models}
-    wanted = settings.ollama_model
+    wanted = model_name()
     if wanted not in names and f"{wanted}:latest" not in names:
         raise LLMUnavailable(f"Ollama model '{wanted}' isn't installed. Run: ollama pull {wanted}")
 
@@ -78,7 +85,7 @@ async def warm_up() -> None:
     """Load the model into memory (GPU) now, so the first real call doesn't wait for it.
     Runs while the news is still downloading; a failure here is harmless."""
     try:
-        await asyncio.wait_for(_client().generate(model=settings.ollama_model, prompt="", keep_alive="15m",
+        await asyncio.wait_for(_client().generate(model=model_name(), prompt="", keep_alive="15m",
                                                   options={"num_ctx": context_size()}),
                                timeout=settings.ollama_timeout)
     except Exception as exc:  # the real calls will report any problem
@@ -128,7 +135,7 @@ async def _chat(messages: list[dict], schema: dict, allow_think: bool = True):
     global _think_supported
     from ollama import ResponseError
 
-    kwargs = dict(model=settings.ollama_model, messages=messages, format=schema, stream=True,
+    kwargs = dict(model=model_name(), messages=messages, format=schema, stream=True,
                   options={"temperature": 0.2, "num_ctx": context_size(), "num_predict": answer_room(messages)},
                   keep_alive="15m")
     think = _think_value() if allow_think else (False if _think_value() is not None else None)
@@ -149,7 +156,7 @@ async def _chat(messages: list[dict], schema: dict, allow_think: bool = True):
         if think is None or "think" not in str(exc).lower():
             raise
         # This model doesn't support the thinking switch: remember that and call it plainly.
-        log.info("model %s does not accept the think setting; continuing without it", settings.ollama_model)
+        log.info("model %s does not accept the think setting; continuing without it", model_name())
         _think_supported = False
         return await call()
 

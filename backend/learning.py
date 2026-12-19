@@ -314,14 +314,76 @@ def record_prediction(brief: dict, tech: dict, model: dict, now: datetime | None
     # when you first planned the day.
     if existing:
         filled = [] if existing.get("outcome") else _fill_missing_frames(existing, rec)
-        if filled:
+        added = False if existing.get("outcome") else add_checkpoint(existing, rec)
+        if filled or added:
             save_preds(preds)
-        return {**existing, "kept": True, "filled": filled}
+        return {**existing, "kept": True, "filled": filled, "checkpoint": added}
     preds = [p for p in preds if p is not existing]
     preds.append(rec)
     preds.sort(key=lambda p: p["target_date"])
     save_preds(preds[-500:])
     return rec
+
+
+# ---------------------------------------------------------------- checkpoints (later scans of the day)
+# The day's first full scan is its prediction. Every later full scan that day is saved with it as a
+# checkpoint: its scores and SPY's price at that moment. At the final grade each checkpoint is graded on
+# the move after it, and the learning takes a smaller step from it (CHECKPOINT_WEIGHT, shared by the
+# day's checkpoints), so news that broke at 11 AM is matched with what SPY did after 11 AM.
+
+CHECKPOINT_GAP = timedelta(minutes=20)  # scans closer together than this are one checkpoint
+CHECKPOINT_WEIGHT = 0.75                # all of a day's checkpoints together, as a share of one day's step
+CHECKPOINT_MAX_STEP = 0.25              # one checkpoint at most, as a share of one day's step
+MAX_CHECKPOINTS = 16
+
+
+def _checkpoint(rec: dict) -> dict:
+    """The parts of a scan's prediction that grading and learning need (make_prediction's record)."""
+    keep = ("target_date", "scanned_at", "horizon", "news_score", "tech_score", "tech_raw", "tech_mix_score",
+            "chart_mix", "overall", "label", "spy_at_scan", "expected_move_pct", "timing")
+    cp = {k: rec.get(k) for k in keep}
+    cp["categories"] = [{k: c[k] for k in ("key", "score", "confidence", "headline", "mode", "quiet") if k in c}
+                        for c in rec["categories"]]
+    cp["tech_components"] = [{"key": c.get("key"), "name": c["name"], "score": c["score"], "weight": c["weight"]}
+                             for c in rec.get("tech_components") or []]
+    cp["tech_frames"] = {sp: {"score": f["score"]} for sp, f in (rec.get("tech_frames") or {}).items() if f}
+    cp["checkpoint"] = True
+    cp["outcome"] = None
+    return cp
+
+
+def add_checkpoint(day: dict, later: dict) -> bool:
+    """Save a later scan of the day as a checkpoint (not within CHECKPOINT_GAP of the last one)."""
+    cps = day.setdefault("checkpoints", [])
+    last = cps[-1]["scanned_at"] if cps else day["scanned_at"]
+    if datetime.fromisoformat(later["scanned_at"]) - datetime.fromisoformat(last) < CHECKPOINT_GAP \
+            or len(cps) >= MAX_CHECKPOINTS:
+        return False
+    cps.append({**_checkpoint(later), "horizon": day.get("horizon") or later.get("horizon")})
+    return True
+
+
+def checkpoint_scale(day: dict) -> float:
+    n = len(day.get("checkpoints") or [])
+    return round(min(CHECKPOINT_MAX_STEP, CHECKPOINT_WEIGHT / n), 4) if n else 0.0
+
+
+def grade_checkpoints(day: dict, spy: pd.DataFrame, model: dict | None, now: datetime | None = None) -> int:
+    """Grade the day's checkpoints on the move after each (and learn from them, if `model` is given)."""
+    n = 0
+    scale = checkpoint_scale(day)
+    for cp in day.get("checkpoints") or []:
+        if cp.get("outcome"):
+            continue
+        out = grade(cp, spy, now)
+        if out is None:
+            continue
+        cp["outcome"] = out
+        if model is not None:
+            cp["adjustments"] = learn(cp, model, scale)
+            cp["learned"] = True
+        n += 1
+    return n
 
 
 def _fill_missing_frames(kept: dict, later: dict) -> list[str]:
@@ -718,8 +780,10 @@ def _day_complete(target: str, now: datetime) -> bool:
 
 # ---------------------------------------------------------------- learning
 
-def learn(rec: dict, model: dict) -> list[dict]:
-    """One learning step from a graded prediction. Mutates `model`; returns the changes made."""
+def learn(rec: dict, model: dict, scale: float = 1.0) -> list[dict]:
+    """One learning step from a graded prediction. Mutates `model`; returns the changes made.
+    `scale` < 1 takes a smaller step: a checkpoint (a later scan of the day) counts for less than the
+    day's own prediction, since the day's checkpoints overlap and share one market mood."""
     out = rec["outcome"]
     comps = rec.get("tech_components") or []
     raw_tech = rec.get("tech_raw", rec["tech_score"])
@@ -732,7 +796,8 @@ def learn(rec: dict, model: dict) -> list[dict]:
     explained = surprise_explained(rec, pred, target)  # big news after the scan: not the morning's fault
     target = round(target - explained, 1)
     err = target - pred
-    e = err / 100.0
+    e = err / 100.0 * scale
+    max_step, shrink = MAX_STEP * scale, SHRINK * scale
     breakdown = scoring.news_breakdown(rec["categories"], model["multipliers"])
     damp = 0.75 if scoring.is_divergent(news, tech) else 1.0
     blend = model["blend"]
@@ -764,9 +829,9 @@ def learn(rec: dict, model: dict) -> list[dict]:
         m = model["multipliers"][c["key"]]
         old = m[side]
         step = LEARNING_RATE * e * grads[(c["key"], side)] / norm
-        step = max(-MAX_STEP, min(MAX_STEP, step))
+        step = max(-max_step, min(max_step, step))
         new = old + step
-        new -= SHRINK * (new - 1.0)  # gentle pull back toward 1 so old lessons fade without new evidence
+        new -= shrink * (new - 1.0)  # gentle pull back toward 1 so old lessons fade without new evidence
         new = round(max(MULT_MIN, min(MULT_MAX, new)), 4)
         m[side] = new
         if abs(new - old) >= 0.01:  # log only changes worth reading about
@@ -784,9 +849,9 @@ def learn(rec: dict, model: dict) -> list[dict]:
     for (key, side), g in tgrads.items():
         m = model["tech_multipliers"][key]
         old = m[side]
-        step = max(-MAX_STEP, min(MAX_STEP, LEARNING_RATE * e * g / norm))
+        step = max(-max_step, min(max_step, LEARNING_RATE * e * g / norm))
         new = old + step
-        new -= SHRINK * (new - 1.0)
+        new -= shrink * (new - 1.0)
         new = round(max(MULT_MIN, min(MULT_MAX, new)), 4)
         m[side] = new
         if abs(new - old) >= 0.01:
@@ -853,11 +918,18 @@ def learn(rec: dict, model: dict) -> list[dict]:
                                      f"{target:+.0f} instead of {target + explained:+.0f}; the morning inputs "
                                      "aren't blamed for news they couldn't see."})
 
-    model["updates"] = model.get("updates", 0) + 1
+    if rec.get("checkpoint"):
+        when = datetime.fromisoformat(rec["scanned_at"]).astimezone(ET)
+        changes.insert(0, {"key": "checkpoint", "side": "", "old": None, "new": None,
+                           "text": f"Checkpoint at {when.strftime('%I:%M %p').lstrip('0')} ET (a later scan that day): "
+                                   f"learned at {scale * 100:.0f}% of a day's step, on the move after it."})
+    else:
+        model["updates"] = model.get("updates", 0) + 1
     model["log"] = (model.get("log", []) + [{
         "target_date": rec["target_date"], "predicted": pred, "actual": target,
         "return_pct": (after or out)["return_pct"], "changes": changes,
-    }])[-200:]
+        **({"checkpoint": rec["scanned_at"]} if rec.get("checkpoint") else {}),
+    }])[-300:]
     return changes
 
 
@@ -918,6 +990,7 @@ def update(spy: pd.DataFrame, data_is_real: bool, now: datetime | None = None) -
         rec["component_grades"] = component_grades(rec)
         rec["adjustments"] = learn(rec, model)
         rec["learned"] = True
+        grade_checkpoints(rec, spy, model, now)  # then the day's later scans, smaller steps
         n += 1
     if n:
         storage.save(MODEL_KEY, model)
@@ -947,6 +1020,9 @@ def rebuild_model(preds: list[dict]) -> dict:
         if since and rec["target_date"] <= since:
             continue
         learn(rec, model)
+        for cp in rec.get("checkpoints") or []:
+            if cp.get("outcome") and cp.get("learned"):
+                learn(cp, model, checkpoint_scale(rec))
     for rec in sorted((p for p in preds if (p.get("forecast") or {}).get("result")), key=lambda p: p["target_date"]):
         if not (since and rec["target_date"] <= since):
             fc_mod.learn(rec["forecast"], model)
@@ -1177,6 +1253,7 @@ def stats(preds: list[dict]) -> dict:
            "inputs": input_stats(graded),
            "surprise": surprise_stats(graded),
            "forecast": forecast_stats(preds),
+           "checkpoints": summarize([cp for p in graded for cp in p.get("checkpoints") or [] if cp.get("outcome")]),
            "timing": {"pre_open": summarize([p for p in graded if scan_timing(p)["kind"] == "pre-open"]),
                       "after_open": summarize([p for p in graded if scan_timing(p)["kind"] == "after-open"])}}
     if len(graded) >= 10:  # is the model improving? compare first and second half

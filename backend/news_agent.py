@@ -143,6 +143,9 @@ def _can_carry(prev: dict | None, mode: str) -> bool:
     return was == mode or (was == "quiet" and mode == "off_day")
 
 
+MARKET_NUMBERS_FOR = "sentiment"  # the category that reads the futures / world market numbers (always re-scored)
+
+
 def _quiet(cat: Category, headline: str, rationale: str, **extra) -> dict:
     """A category with nothing scheduled and nothing new: left out of the news score."""
     return {"key": cat.key, "name": cat.name, "headline": headline, "rationale": rationale, "key_events": [],
@@ -175,7 +178,21 @@ async def _score_category(cat: Category, now: datetime, sem: asyncio.Semaphore, 
     category's result in the day's last scan (made at `since`): with nothing new since then it's kept
     as it was, without an AI call; with new headlines the AI updates it."""
     t0 = time.monotonic()
-    items, errors = await asyncio.to_thread(news_sources.collect, cat)
+    market_txt = ""
+    if cat.key == MARKET_NUMBERS_FOR:  # the overnight futures / world markets as numbers (world.py)
+        from . import world
+
+        got = await asyncio.gather(asyncio.to_thread(news_sources.collect, cat), asyncio.to_thread(world.fetch),
+                                   return_exceptions=True)
+        if isinstance(got[0], BaseException):
+            raise got[0]
+        items, errors = got[0]
+        lines = [] if isinstance(got[1], BaseException) else world.summary_lines(got[1])
+        if lines:
+            market_txt = ("\n".join(lines) + "\nThese numbers are live market data: trust them over older headlines. "
+                          "Futures and overseas markets moving together is a stronger signal than one alone.\n\n")
+    else:
+        items, errors = await asyncio.to_thread(news_sources.collect, cat)
     timing["news_s"] = max(timing.get("news_s", 0.0), time.monotonic() - t0)
     sources = [{"title": i["title"], "url": i["url"],
                 "published": i["published"].isoformat() if i.get("published") else None} for i in items[:8] if i["url"]]
@@ -208,10 +225,10 @@ async def _score_category(cat: Category, now: datetime, sem: asyncio.Semaphore, 
     new_items: list[dict] = []
     if prev is not None and since is not None:
         new_items = _new_since(items, prev, since)
-        if not new_items and not _release_since(plan, since, now) and _can_carry(prev, mode):
+        if not new_items and not market_txt and not _release_since(plan, since, now) and _can_carry(prev, mode):
             return {**prev, **{k: v for k, v in sched.items() if k != "mode"}, "carried": True, "carried_from": prev.get("carried_from") or since.isoformat(),
                     "new_headlines": 0}
-    if not items:
+    if not items and not market_txt:
         return {"key": cat.key, "name": cat.name, "score": 0, "confidence": 0.0,
                 "headline": "No recent headlines found", "rationale": "No news could be collected for this category"
                 + (f" ({len(errors)} sources failed)." if errors else "."), "key_events": [], "sources": [], **sched}
@@ -225,8 +242,8 @@ async def _score_category(cat: Category, now: datetime, sem: asyncio.Semaphore, 
                    f"unless the new headlines change the picture.\n\n")
     prompt = (
         f"Current date/time: {now:%A, %B %d, %Y %I:%M %p} ET.\n"
-        f"Category: {cat.name}\nWhat matters here: {cat.focus}.\n\n{calendar_txt}{earlier}"
-        f"Recent headlines (newest first):\n{news_sources.as_prompt_lines(items)}\n\n"
+        f"Category: {cat.name}\nWhat matters here: {cat.focus}.\n\n{calendar_txt}{market_txt}{earlier}"
+        f"Recent headlines (newest first):\n{news_sources.as_prompt_lines(items) or '- none found'}\n\n"
         "Score this category's impact on SPY for today's session."
     )
     async with sem:
@@ -339,7 +356,7 @@ async def run_scan(context, progress=None, schedule=None, prev: dict | None = No
         progress(done + 1, total, "Daily summary written")
     return {
         "generated_at": now.isoformat(),
-        "model": settings.ollama_model,
+        "model": llm.model_name(),
         "summary": s.summary,
         "key_takeaways": s.key_takeaways,
         "watch_today": s.watch_today,

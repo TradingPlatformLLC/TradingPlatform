@@ -112,6 +112,27 @@ document.querySelectorAll("#dashSpan button").forEach((b) => b.addEventListener(
 // Volatility regime (are options cheap or expensive?) and the market's own expected move (the ATM straddle).
 const PREMIUM_TEXT = { rich: "Options rich", cheap: "Options cheap", fair: "Options fairly priced", unknown: "Premium unknown" };
 const TERM_TEXT = { contango: "calm curve (contango)", flat: "flat curve", backwardation: "INVERTED curve – stress", unknown: "" };
+/* Overnight futures, Asia, Europe, oil, gold, the dollar, the 10-year yield, bitcoin: grouped, with
+   each market's change from its previous close (yields in basis points). */
+function renderWorld(w) {
+  const rows = w?.markets || [];
+  $("worldCard").hidden = !rows.length;
+  if (!rows.length) return;
+  let group = "";
+  $("worldTable").innerHTML = rows.map((r) => {
+    const head = r.group !== group ? `<tr class="group-row"><td colspan="3">${esc(r.group)}</td></tr>` : "";
+    group = r.group;
+    const ch = r.kind === "yield" ? r.change_bp : r.change_pct;
+    const tone_ = r.kind === "yield" ? (ch < 0 ? "bull" : ch > 0 ? "bear" : "muted") : (ch > 0 ? "bull" : ch < 0 ? "bear" : "muted");
+    const val = r.kind === "yield" ? `${fmt(r.price, 2)}%` : fmt(r.price, r.price >= 1000 ? 0 : 2);
+    const chText = r.kind === "yield" ? `${ch >= 0 ? "+" : ""}${fmt(ch, 0)} bp` : pct2(ch);
+    return `${head}<tr title="${esc(r.name)} · previous close ${fmt(r.prev_close, 2)}${r.time ? ` · last trade ${esc(fmtDateTime(r.time))}` : ""}">
+      <td>${esc(r.name)}</td><td class="num">${val}</td>
+      <td class="num"><strong class="${tone_}-text">${chText}</strong></td></tr>`;
+  }).join("");
+  $("worldAsOf").textContent = w.fetched_at ? `${w.source === "demo" ? "sample · " : ""}${fmtTime(w.fetched_at)}` : "";
+}
+
 /* The 10 biggest SPY holdings: price and today's move (pre-market included), biggest first. */
 function renderHoldings(b) {
   const q = b?.quotes || {};
@@ -233,6 +254,7 @@ function renderDashboard(d) {
     : "";
   renderVol(t);
   renderHoldings(t.breadth);
+  renderWorld(t.world);
   list($("biasCautions"), b.cautions);
   if (!b.cautions.length) $("biasCautions").innerHTML = "";
   $("biasDisclaimer").textContent = b.disclaimer;
@@ -1198,6 +1220,8 @@ function renderHistoryTab(h) {
     ["Last 20 days", pct(st.last20.hit_rate), st.last20.count ? `avg error ${fmt(st.last20.mean_abs_error, 0)} pts` : "—"],
     ["Average error", st.all.mean_abs_error == null ? "–" : `${fmt(st.all.mean_abs_error, 0)} pts`, "predicted vs actual, -100..100 scale"],
     ["Getting better?", improving, "accuracy, first half → second half"],
+    ...(st.checkpoints?.count ? [["Checkpoints", pct(st.checkpoints.hit_rate),
+      `${st.checkpoints.direction_hits}/${st.checkpoints.count} later scans right on the move after them`]] : []),
   ];
   const cs = st.charts || {};
   $("chartGrades").innerHTML = ["1d", "5d", "120"].map((s) => {
@@ -1415,6 +1439,31 @@ function laterNewsHtml(p, names) {  // headlines out after the scan: news this p
     ${ses.length ? `<div class="muted small">During the session</div><ul>${ses.map(item).join("")}</ul>` : ""}`;
 }
 
+/* The day's prediction and every later full scan (checkpoint): time, SPY, the day score, what
+   changed since the point before, and once graded the move after it and whether the call was right. */
+function timelineHtml(p, names) {
+  const cps = p.checkpoints || [];
+  if (!cps.length) return "";
+  const pts = [{ ...p, first: true }, ...cps];
+  const rows = pts.map((x, i) => {
+    const before = i ? pts[i - 1] : null;
+    const moved = before ? (x.categories || []).map((c) => {
+      const b = (before.categories || []).find((y) => y.key === c.key);
+      return b && Math.abs(c.score - b.score) >= 10 ? `${names[c.key] || c.key} ${signed(b.score)}→${signed(c.score)}` : null;
+    }).filter(Boolean) : [];
+    const what = x.first ? "The day's prediction" : moved.length ? moved.join(", ") : "No news category moved 10+ points";
+    const o = x.outcome;
+    const after = o ? `${pct2(o.judged_pct ?? o.return_pct)} <span class="hit ${o.direction_hit ? "yes" : "no"}">${o.direction_hit ? "✓" : "✗"}</span>` : `<span class="muted">waiting</span>`;
+    return `<tr><td>${esc(fmtTime(x.scanned_at))}</td><td class="num">${x.spy_at_scan ? fmt(x.spy_at_scan, 2) : "–"}</td>
+      <td class="num"><strong class="${tone(x.overall)}-text">${signed(x.overall)}</strong></td>
+      <td class="small">${esc(what)}<div class="muted small">News ${signed(x.news_score)} · charts ${signed(x.tech_mix_score ?? x.tech_score)}</div></td>
+      <td class="num">${after}</td></tr>`;
+  }).join("");
+  return `<h4>Through the day</h4>
+    <p class="muted small">Every full scan after the first is a checkpoint. At the final grade each one is graded on SPY's move after it, and the learning takes a smaller step from it.</p>
+    <table class="kv timeline"><tr class="muted small"><td>Scan</td><td class="num">SPY</td><td class="num">Score</td><td>What changed</td><td class="num">After it</td></tr>${rows}</table>`;
+}
+
 function openPrediction(p, anchor) {
   const names = Object.fromEntries((state.hist?.categories || []).map((c) => [c.key, c.name]));
   const o = p.outcome;
@@ -1436,6 +1485,7 @@ function openPrediction(p, anchor) {
        ${o.after_scan && Math.abs(o.after_scan.known_pct) >= 0.05 ? `<p class="muted small">SPY had already moved ${o.after_scan.known_pct >= 0 ? "+" : ""}${fmt(o.after_scan.known_pct, 2)}% by the time of the scan (a reaction, not a prediction). After the scan SPY went ${o.after_scan.return_pct >= 0 ? "+" : ""}${fmt(o.after_scan.return_pct, 2)}% (actual ${signed(o.after_scan.actual_score)}) – that is what the grade, the learning and the input report judge.</p>` : ""}`
       : p.preview ? `<p class="muted small"><span class="live-tag">so far</span> Not graded yet – this is where it stands right now.</p>${previewHtml(p, true)}`
       : `<p class="muted">Not graded yet – waiting for ${horizonDays(p) > 1 ? "the close 5 trading days on" : "the close on this day"}.</p>`}
+    ${timelineHtml(p, names)}
     ${inputGradesHtml(p)}
     ${laterNewsHtml(p, names)}
     <h4>SPY technicals at the time</h4>
@@ -1543,6 +1593,7 @@ function renderScan(s) {
       ? `dashboard and scores are updated. Not saved to Score History: ${s.not_saved}.`
       : s.history_kept_from
       ? `dashboard and scores are updated. Score History keeps today's first scan (${fmtTime(s.history_kept_from)})`
+        + (s.checkpoint ? " and saved this one as a checkpoint, graded on the move after it" : "")
         + (s.filled?.length ? ` and added the ${s.filled.map((x) => FRAME_INFO[x].name).join(" and ")} score it was missing` : "")
       : "dashboard, scores and history are updated")
       + incrementalText(s.incremental)
@@ -1649,7 +1700,6 @@ function info(text) {
 function settingsHtml() {
   const s = settingsData;
   if (!s) return `<h3 id="modalTitle">Settings</h3><p class="muted">Settings couldn't be loaded. Is the program still running?</p>`;
-  const opt = (v, label, cur) => `<option value="${esc(v)}" ${String(v) === String(cur) ? "selected" : ""}>${esc(label)}</option>`;
   const marketNow = new Date().toLocaleTimeString("en-US", { timeZone: MARKET_TZ, hour: "numeric", minute: "2-digit", hour12: prefs.clock === "12h" });
   return `
     <div class="meta"><span>Saved on this computer · kept every time you open the app</span><span>· Version ${esc(s.app_version || "unknown")}</span></div>
@@ -1704,8 +1754,41 @@ function settingsHtml() {
       <h4>AI</h4>
       <label class="set-row"><span><span>Thinking mode${info("More careful scoring, slower full scans")}</span></span>
         <input type="checkbox" data-set="ai_thinking" ${s.ai_thinking ? "checked" : ""}></label>
+      <div id="aiModels">${modelsHtml()}</div>
     </div>
     <div class="set-status muted small" id="setStatus" aria-live="polite">Changes save automatically.</div>`;
+}
+
+const opt = (v, label, cur) => `<option value="${esc(v)}" ${String(v) === String(cur) ? "selected" : ""}>${esc(label)}</option>`;
+let aiModels = null, pullTimer = null;
+function modelsHtml() {
+  const m = aiModels;
+  if (!m) return `<div class="muted small">Looking for installed models…</div>`;
+  if (!m.ollama_ok) return `<div class="muted small">Ollama isn't answering, so the installed models can't be listed. Using ${esc(m.current)}.</div>`;
+  const names = m.installed.map((x) => x.name);
+  if (!names.includes(m.current)) names.unshift(m.current);
+  const sizeOf = (n) => m.installed.find((x) => x.name === n)?.size_gb;
+  const pick = `<label class="set-row"><span><span>Model${info("The local AI that scores the news and answers chat. A bigger model reads the news more carefully but full scans take longer. The learning keeps working across a change; give a new model a couple of weeks before judging it in Score History")}</span></span>
+    <select data-set="ai_model">${names.map((n) => opt(n, `${n}${sizeOf(n) ? ` (${sizeOf(n)} GB)` : ""}${n === m.default ? " · default" : ""}`, m.current)).join("")}</select></label>`;
+  const p = m.pull || {};
+  const busy = p.model && !p.done;
+  const missing = m.suggested.filter((x) => !x.installed);
+  const pulls = missing.map((x) => `<div class="set-row"><span><span>${esc(x.name)}${info(x.note)}</span></span>
+    <button type="button" class="btn" data-pull="${esc(x.name)}" ${busy ? "disabled" : ""}>Download</button></div>`).join("");
+  const pct = p.total ? Math.round((p.completed / p.total) * 100) : 0;
+  const progress = busy ? `<div class="small">Downloading ${esc(p.model)}: ${pct ? `${pct}%` : esc(p.status || "starting")}
+      <div class="bar"><span style="width:${pct}%"></span></div><span class="muted">You can keep using the app. Pick it above when it's done.</span></div>`
+    : p.error ? `<div class="bear-text small">Download of ${esc(p.model)} failed: ${esc(p.error)}</div>`
+    : p.model && p.status === "success" ? `<div class="bull-text small">${esc(p.model)} is downloaded. Pick it in Model above.</div>` : "";
+  return pick + pulls + progress;
+}
+
+async function loadModels() {
+  try { aiModels = await api("/api/ai/models"); } catch { aiModels = { ollama_ok: false, current: "?" }; }
+  const box = $("aiModels");
+  if (box) box.innerHTML = modelsHtml();
+  clearTimeout(pullTimer);
+  if (aiModels.pull?.model && !aiModels.pull.done && box) pullTimer = setTimeout(loadModels, 1500);
 }
 
 function nextScanText(when) {
@@ -1716,6 +1799,7 @@ function nextScanText(when) {
 function openSettings(anchor) {
   $("modalBody").innerHTML = settingsHtml();
   showModal(anchor);
+  loadModels();
 }
 
 function rerenderTimes() {  // after a time zone / clock change, redraw everything that shows a time
@@ -1746,6 +1830,7 @@ $("modalBody").addEventListener("change", async (ev) => {
       $("modalBody").innerHTML = settingsHtml();  // labels inside the bubble show times too
       $("modalBody").querySelector(`[data-set="${focusKey}"]`)?.focus();
     }
+    if (key === "ai_model") loadModels();
     if (key === "notify_topic") {  // not re-drawn: a "Send test" click may be on its way
       const sel = $("modalBody").querySelector('[data-set="notify_when"]');
       if (sel) sel.disabled = !settingsData.notify_topic;
@@ -1774,6 +1859,16 @@ function notifyNote(html, tone = "muted") {  // messages about phone notificatio
   el.className = `small notify-note ${tone === "muted" ? "muted" : `${tone}-text`}`;
 }
 $("modalBody").addEventListener("click", async (ev) => {
+  const pull = ev.target.closest("[data-pull]");
+  if (pull) {
+    pull.disabled = true;
+    try {
+      await api("/api/ai/pull", { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ model: pull.dataset.pull }) });
+    } catch (e) { $("setStatus").textContent = `Download didn't start: ${e.message}`; }
+    loadModels();
+    return;
+  }
   const b = ev.target.closest("[data-notify]");
   if (!b) return;
   const input = $("modalBody").querySelector('[data-set="notify_topic"]');
