@@ -172,9 +172,10 @@ def compose(dash: dict, tz_name: str = "America/New_York", label: str = "Morning
         lines.append("Market closed – these are today's final numbers. " if is_trading_day(et.date()) and et.hour >= 12
                      else "Market closed – these are the last scan's numbers. ")
         lines[-1] += "The next prediction arrives after the next trading day's first full scan."
+    from .positioning import short_line
     from .world import futures_line
     lines += [x for x in (price_line(tech), futures_line(tech.get("world")) if now.astimezone(ET).hour < 10 else None,
-                          range_line(tech.get("straddle"), now, spot, vix)) if x]
+                          range_line(tech.get("straddle"), now, spot, vix), short_line(tech.get("positioning"))) if x]
     lines.append(f"Day score {_signed(o['score'])} {o['label']} · News {_signed(o['news_score'])} · "
                  f"Charts {_signed(o['technical_score'])}" + (f" · {align}" if align else ""))
     fc = (dash.get("saved_prediction") or {}).get("forecast")

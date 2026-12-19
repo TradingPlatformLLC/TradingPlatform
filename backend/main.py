@@ -17,7 +17,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.responses import HTMLResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import breadth, world, calendar_service, catalyst_schedule, chat, notify, event_results, forecast, volatility, learning, market_data, news_watch, scoring, storage, user_settings, llm, ai_models
+from . import breadth, world, positioning, calendar_service, catalyst_schedule, chat, notify, event_results, forecast, volatility, learning, market_data, news_watch, scoring, storage, user_settings, llm, ai_models
 from .config import APP_VERSION, FRONTEND_DIR, settings
 from .demo_data import sample_brief, sample_news_watch
 from .market_calendar import is_trading_day, market_close
@@ -108,6 +108,12 @@ def spy_technicals(force: bool = False) -> dict:
                                                           learning.trade_style(), force=force)
         except Exception:
             log.exception("straddle expected move failed")
+    report["positioning"] = None
+    if src != "demo" or settings.demo_mode:
+        try:  # dealer gamma, walls, max pain, put/call, skew from the free option chain (positioning.py)
+            report["positioning"] = positioning.fetch(report["price"], force) or None
+        except Exception:
+            log.exception("options positioning failed")
     return report
 
 
@@ -161,6 +167,7 @@ def technical_summary(t: dict, model: dict | None = None) -> str:
     if breadth.summary_line(t.get("breadth")):
         lines.append(breadth.summary_line(t.get("breadth")))
     lines += world.summary_lines(t.get("world"))
+    lines += positioning.summary_lines(t.get("positioning"))
     return "\n".join(lines)
 
 
