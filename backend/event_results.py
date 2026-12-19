@@ -151,7 +151,7 @@ def due(events: list[dict], now: datetime | None = None) -> list[dict]:
     for e in events:
         if e.get("source") not in ("econ-feed", "yfinance") or e["date"] < oldest:
             continue
-        if e.get("importance") == "low":  # Fed speeches: no number to look up
+        if e.get("importance") == "low" and e.get("category") != "earnings":  # Fed speeches: no number to look up
             continue
         if now < _released_at(e) + RELEASE_DELAY:
             continue
@@ -217,7 +217,7 @@ def fill_earnings(events: list[dict], now: datetime | None = None) -> int:
     for e in due(events, now):
         if e.get("category") != "earnings":
             continue
-        sym = e["title"].split()[0]
+        sym = e.get("symbol") or e["title"].split()[0]
         key = event_key(e)
         try:
             row = _earnings_row(sym, date.fromisoformat(e["date"]))

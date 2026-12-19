@@ -223,6 +223,8 @@ async def _score_category(cat: Category, now: datetime, sem: asyncio.Semaphore, 
                         + "\n")
     elif mode == "release":
         calendar_txt = (f"{RELEASE_RULES}\nScheduled:\n{catalyst_schedule.event_lines(plan['events'] + plan['minor'], now)}\n\n")
+    if plan and plan.get("week_note"):
+        calendar_txt += f"SPY's top holdings reporting soon: {plan['week_note']}\n\n"
     new_items: list[dict] = []
     if prev is not None and since is not None:
         new_items = _new_since(items, prev, since)

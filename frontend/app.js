@@ -925,13 +925,14 @@ function renderCalendar() {
   const c = state.cal, first = state.calMonth;
   $("calMonth").textContent = first.toLocaleDateString(undefined, { month: "long", year: "numeric" });
   $("calUpdated").textContent = c.demo_mode ? "Sample events (demo mode)"
-    : c.refresh.running ? "Fetching earnings dates and economic releases…"
+    : c.refresh.earnings_running ? "Reading the earnings dates of SPY's top 50 companies (about a minute)…"
+    : c.refresh.running ? "Fetching economic releases…"
     : c.updated_at ? `Earnings & economic releases updated ${fmtDateTime(c.updated_at)}` : "Earnings & economic releases not fetched yet – click Refresh";
   const cov = c.coverage || {};
   $("calCoverage").className = `cal-coverage small ${cov.problems?.length && !c.demo_mode ? "stale" : "muted"}`;
   $("calCoverage").textContent = c.demo_mode ? "" : cov.problems?.length
     ? `Out of date: ${cov.problems.join("; ")}. The full scan scores inflation, Fed, economic data and earnings news as usual until it's current – click Refresh calendar.`
-    : `Economic releases known through ${shortDate(cov.econ_through)} (the free feed only lists the current week; next week's releases appear on Sunday). Mega-cap earnings dates checked ${cov.earnings_checked_at ? fmtDateTime(cov.earnings_checked_at) : "–"}.`;
+    : `Economic releases known through ${shortDate(cov.econ_through)} (the free feed only lists the current week; next week's releases appear on Sunday). Earnings of SPY's top 50 companies (date, before the open or after the close, EPS estimate) checked ${cov.earnings_checked_at ? fmtDateTime(cov.earnings_checked_at) : "–"}; re-checked about once a day.`;
   $("calRefresh").disabled = c.demo_mode || c.refresh.running;
   if (c.refresh.error) showError(`Calendar refresh failed: ${c.refresh.error}`);
 

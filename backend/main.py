@@ -536,7 +536,7 @@ def todays_schedule(now: datetime | None = None) -> dict:
     return catalyst_schedule.build(events, cov, now)
 
 
-async def run_calendar_job() -> None:
+async def run_calendar_job(force_earnings: bool = False) -> None:
     if settings.demo_mode:
         return
     if calendar_state["running"]:  # already being refreshed (e.g. by a quick update): wait for that one
@@ -545,12 +545,35 @@ async def run_calendar_job() -> None:
         return
     calendar_state.update(running=True, error=None)
     try:
-        await calendar_service.refresh()
+        # the economic feed now (a scan waits for it); the earnings dates of SPY's top 50, which take
+        # about a minute, in the background when they're due
+        await calendar_service.refresh(with_earnings=False)
     except Exception as exc:
         log.exception("calendar refresh failed")
         calendar_state["error"] = f"{type(exc).__name__}: {exc}"
     finally:
         calendar_state["running"] = False
+    if force_earnings or calendar_service.earnings_due():
+        start_earnings_job()
+
+
+earnings_state: dict = {"running": False, "error": None, "task": None}
+
+
+def start_earnings_job() -> None:
+    if earnings_state["running"]:
+        return
+    earnings_state.update(running=True, error=None)
+
+    async def job():
+        try:
+            await calendar_service.refresh_earnings()
+        except Exception as exc:
+            log.warning("earnings dates refresh failed: %s", exc)
+            earnings_state["error"] = str(exc)
+        finally:
+            earnings_state["running"] = False
+    earnings_state["task"] = asyncio.get_running_loop().create_task(job())
 
 
 async def run_quick_update() -> None:
@@ -864,7 +887,10 @@ async def calendar(days: int = 60):
     cached = storage.load("calendar") or {}
     start = today_et() - timedelta(days=35)  # include earlier dates of the visible month
     return {"events": calendar_service.get_events(days + 35, start), "updated_at": cached.get("updated_at"),
-            "refresh": calendar_state, "demo_mode": settings.demo_mode,
+            "refresh": {**calendar_state, "running": calendar_state["running"] or earnings_state["running"],
+                        "earnings_running": earnings_state["running"],
+                        "error": calendar_state.get("error") or earnings_state.get("error")},
+            "demo_mode": settings.demo_mode,
             "coverage": calendar_service.coverage(today_et())}
 
 
@@ -874,7 +900,7 @@ async def calendar_refresh():
         raise HTTPException(400, "calendar refresh is disabled in demo mode")
     if calendar_state["running"]:
         raise HTTPException(409, "calendar refresh already running")
-    asyncio.create_task(run_calendar_job())
+    asyncio.create_task(run_calendar_job(force_earnings=True))
     return {"started": True}
 
 
