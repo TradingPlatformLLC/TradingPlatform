@@ -500,3 +500,27 @@ table.kv.timeline td.num { text-align: right; white-space: nowrap; font-variant-
 .link-btn { background: none; border: none; color: var(--accent); font: inherit; font-size: 12px; cursor: pointer; padding: 0; }
 .link-btn:hover { text-decoration: underline; }
 #tab-learning .chart-grades-card, #tab-learning .inputs-card { margin-bottom: 16px; }
+
+/* data health */
+.health-btn { display: inline-flex; align-items: center; gap: 6px; background: none; border: 1px solid var(--border);
+  border-radius: 999px; padding: 4px 10px; font: inherit; font-size: 12px; color: var(--text-secondary); cursor: pointer; }
+.health-btn:hover { color: var(--text-primary); border-color: #444; }
+.health-btn.bad { color: var(--bear); border-color: rgba(235, 98, 99, .6); background: var(--bear-soft); }
+.health-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--neutral); flex: none; }
+.health-btn.ok .health-dot, .health-dot.ok { background: var(--bull); }
+.health-btn.watch .health-dot, .health-dot.watching { background: var(--warn); }
+.health-btn.bad .health-dot, .health-dot.problem { background: var(--bear); }
+.health-list { margin: 8px 0 4px; }
+.health-row { padding: 7px 6px; border-bottom: 1px solid var(--border); }
+.health-row.problem { background: rgba(235, 98, 99, .07); border-radius: 6px; }
+.health-line { display: flex; justify-content: space-between; gap: 12px; }
+.health-line .health-dot { margin-right: 8px; }
+.health-row .small { margin: 2px 0 0 16px; }
+.health-status { font-size: 12px; white-space: nowrap; }
+.health-status.problem { color: var(--bear); }
+.health-status.watching { color: var(--warn); }
+.health-status.ok { color: var(--bull); }
+.health-log { padding-left: 18px; }
+.health-log li { margin: 4px 0; }
+.health-report { white-space: pre-wrap; font-size: 11px; background: var(--surface-2); padding: 8px; border-radius: 6px; }
+.set-buttons .btn { white-space: nowrap; }

@@ -17,7 +17,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.responses import HTMLResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import breadth, world, positioning, calendar_service, catalyst_schedule, chat, notify, event_results, forecast, volatility, learning, market_data, news_watch, scoring, storage, user_settings, llm, ai_models
+from . import breadth, health, news_sources, world, positioning, calendar_service, catalyst_schedule, chat, notify, event_results, forecast, volatility, learning, market_data, news_watch, scoring, storage, user_settings, llm, ai_models
 from .config import APP_VERSION, FRONTEND_DIR, settings
 from .demo_data import sample_brief, sample_news_watch
 from .market_calendar import is_trading_day, market_close
@@ -315,6 +315,7 @@ def build_dashboard() -> dict:
         "events_today": events_today,
         "recent_results": [e for e in calendar_service.recent_events(3) if e.get("result")],
         "upcoming_high_impact": upcoming,
+        "health": health.summary(),
         "scan": scan_state,
         "news_watch": current_news_watch(brief),
         "quick": {**quick_state, "interval_minutes": user_settings.get()["quick_update_minutes"]},
@@ -468,6 +469,8 @@ async def _scan_work(trigger: str) -> None:
             asyncio.create_task(notify_after_scan(rec))  # phone notification, never holds up the scan
         scan_state.update(step=scan_state["total"] or 1, total=scan_state["total"] or 1,
                           message="Scan finished", status="done")
+        if not settings.demo_mode:
+            asyncio.create_task(run_health_checks(tech, after_scan=True))
     except asyncio.CancelledError:
         log.info("full scan stopped by the user")
         scan_state.update(message="Scan stopped – nothing from it was saved", status="stopped")
@@ -476,6 +479,8 @@ async def _scan_work(trigger: str) -> None:
         log.exception("scan failed")
         scan_state["error"] = f"{type(exc).__name__}: {exc}"
         scan_state.update(message="Scan failed", status="failed")
+        if not settings.demo_mode:
+            asyncio.create_task(run_health_checks(None, after_scan=True))
     finally:
         for t in children:
             if not t.done():
@@ -598,7 +603,7 @@ async def run_quick_update() -> None:
 
     try:
         if not settings.demo_mode:
-            await step("Refreshing SPY prices", spy_technicals, True)  # fresh download, not the cache
+            tech = await step("Refreshing SPY prices", spy_technicals, True)  # fresh download, not the cache
             quick_state["prices_at"] = datetime.now(ET).isoformat()  # lets the page show new prices right away
             if calendar_due():
                 quick_state["step"] = "Refreshing calendar"
@@ -614,9 +619,57 @@ async def run_quick_update() -> None:
                     storage.save("news_watch", watch)
                 if watch:  # headlines out after today's prediction: known before the open, or during the session
                     learning.log_later_news(watch)
+            await run_health_checks(tech)
     finally:
         quick_state.update(running=False, step="", last_run=datetime.now(ET).isoformat(),
                            error="; ".join(problems) or None)
+
+
+health_state: dict = {"running": False, "error": None}
+
+
+async def run_health_checks(tech: dict | None, after_scan: bool = False, now: datetime | None = None) -> dict:
+    """Check every data source (health.py), save the result and alert the phone about confirmed
+    problems and fixes. Never raises: a broken check must not break an update or a scan."""
+    if settings.demo_mode or health_state["running"]:
+        return {}
+    health_state["running"] = True
+    now = now or datetime.now(ET)
+    try:
+        results: dict = {}
+        if tech is not None or not after_scan:
+            results.update(health.check_market(tech, now))
+        results.update(health.check_calendar(calendar_service.coverage(now.date()), calendar_service.fetched_events(),
+                                             earnings_state.get("error"), now))
+        if after_scan:
+            results.update(health.check_news(news_sources.take_stats()))
+            results.update(health.check_scan(scan_state, grade_state))
+        elif grade_state.get("error"):
+            results.update(health.check_scan(None, grade_state))
+        changes = await asyncio.to_thread(health.record, results, now)
+        await alert_health(changes)
+        health_state["error"] = None
+        return changes
+    except Exception as exc:
+        log.exception("data health check failed")
+        health_state["error"] = f"{type(exc).__name__}: {exc}"
+        return {}
+    finally:
+        health_state["running"] = False
+
+
+async def alert_health(changes: dict) -> bool:
+    cfg = user_settings.get()
+    msg = health.message(changes)
+    if not msg or not cfg.get("notify_data_problems") or not cfg.get("notify_topic"):
+        return False
+    title, text, tags, priority = msg
+    try:
+        await asyncio.to_thread(notify.send, cfg["notify_topic"], title, text, tags, priority)
+        return True
+    except Exception as exc:
+        log.warning("data health notification failed: %s", exc)
+        return False
 
 
 def full_scan_is_fresh() -> bool:
@@ -922,6 +975,22 @@ def _settings_out(values: dict) -> dict:
     nxt = next_auto_scan(datetime.now(ET), user_settings.get(), auto_state["last_run"])
     return {**values, "app_version": APP_VERSION, "next_auto_scan": nxt.isoformat() if nxt else None,
             "notify_status": notify_state}
+
+
+@app.get("/api/health")
+async def data_health():
+    """Every data check's latest state, the recent problems and a report to copy (header → Data health)."""
+    return {**health.details(), "running": health_state["running"], "error": health_state["error"]}
+
+
+@app.post("/api/health/check")
+async def data_health_check():
+    """Run the checks now on fresh data (the Data health panel's "Check now")."""
+    if settings.demo_mode:
+        raise HTTPException(400, "data checks are off in demo mode")
+    tech = await asyncio.to_thread(spy_technicals, True)
+    await run_health_checks(tech)
+    return await data_health()
 
 
 @app.get("/api/ai/models")
