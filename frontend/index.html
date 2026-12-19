@@ -18,8 +18,10 @@
     <nav class="tabs" role="tablist">
       <button class="tab active" data-tab="dashboard" role="tab">Dashboard</button>
       <button class="tab" data-tab="spy" role="tab">SPY Analysis</button>
+      <button class="tab" data-tab="markets" role="tab">Markets</button>
       <button class="tab" data-tab="calendar" role="tab">Calendar</button>
       <button class="tab" data-tab="history" role="tab">Score History</button>
+      <button class="tab" data-tab="learning" role="tab">Learning</button>
     </nav>
     <div class="actions">
       <span class="badge" id="modeBadge" hidden>DEMO</span>
@@ -109,31 +111,10 @@
           </div>
         </div>
         <div class="stack">
-          <div class="card" id="volCard">
-            <div class="card-title card-title-row"><span>Volatility &amp; expected move</span>
-              <button type="button" class="ask-btn" id="volAsk" data-ask="">Ask AI why</button></div>
-            <div id="volHead" class="vol-head"></div>
-            <p id="volPosture" class="small"></p>
-            <table class="kv" id="volTable"></table>
-            <div id="volMove" class="small"></div>
-          </div>
-          <div class="card" id="posCard" hidden>
-            <div class="card-title card-title-row"><span>Options positioning (estimate)</span>
-              <span class="muted small" id="posAsOf"></span></div>
-            <table class="kv holdings" id="posTable"></table>
-            <div id="posChart"></div>
-            <p class="muted small" id="posNote"></p>
-          </div>
-          <div class="card" id="worldCard" hidden>
-            <div class="card-title card-title-row"><span>Futures &amp; world markets</span>
-              <span class="muted small" id="worldAsOf"></span></div>
-            <table class="kv holdings" id="worldTable"></table>
-          </div>
-          <div class="card" id="holdingsCard" hidden>
-            <div class="card-title card-title-row"><span>SPY top 10 holdings</span>
-              <span class="muted small" id="holdingsAsOf"></span></div>
-            <table class="kv holdings" id="holdingsTable"></table>
-            <div class="muted small" id="holdingsNote"></div>
+          <div class="card" id="glanceCard">
+            <div class="card-title card-title-row"><span>Markets at a glance</span>
+              <button type="button" class="link-btn" data-goto="markets">Markets page →</button></div>
+            <div id="glance" class="glance"></div>
           </div>
           <div class="card">
             <div class="card-title">New since the last full scan</div>
@@ -189,19 +170,76 @@
       </div>
     </section>
 
+    <!-- ============ MARKETS ============ -->
+    <section id="tab-markets" class="tabpane">
+      <div class="grid-2">
+        <div class="stack">
+          <div class="card" id="volCard">
+            <div class="card-title card-title-row"><span>Volatility &amp; expected move</span>
+              <button type="button" class="ask-btn" id="volAsk" data-ask="">Ask AI why</button></div>
+            <div id="volHead" class="vol-head"></div>
+            <p id="volPosture" class="small"></p>
+            <table class="kv" id="volTable"></table>
+            <div id="volMove" class="small"></div>
+          </div>
+          <div class="card" id="posCard" hidden>
+            <div class="card-title card-title-row"><span>Options positioning (estimate)</span>
+              <span class="muted small" id="posAsOf"></span></div>
+            <table class="kv holdings" id="posTable"></table>
+            <div id="posChart"></div>
+            <p class="muted small" id="posNote"></p>
+          </div>
+        </div>
+        <div class="stack">
+          <div class="card" id="worldCard" hidden>
+            <div class="card-title card-title-row"><span>Futures &amp; world markets</span>
+              <span class="muted small" id="worldAsOf"></span></div>
+            <table class="kv holdings" id="worldTable"></table>
+          </div>
+          <div class="card" id="holdingsCard" hidden>
+            <div class="card-title card-title-row"><span>SPY top 10 holdings</span>
+              <span class="muted small" id="holdingsAsOf"></span></div>
+            <table class="kv holdings" id="holdingsTable"></table>
+            <div class="muted small" id="holdingsNote"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
     <!-- ============ SCORE HISTORY ============ -->
     <section id="tab-history" class="tabpane">
       <div class="hist-head">
         <div>
-          <h2>Score history &amp; learning</h2>
+          <h2>Score history</h2>
           <div class="muted small" id="histNote"></div>
         </div>
         <div class="spacer"></div>
-        <button class="btn" id="learnReset">Reset learning</button>
       </div>
       <div id="liveGrade"></div>
       <div class="card forecast-card" id="forecastCard"></div>
       <div class="stat-row" id="histStats"></div>
+      <div class="card">
+        <div class="card-title">Predicted vs. actual market move</div>
+        <div class="legend" id="histLegend"></div>
+        <div id="histChart" class="chart"></div>
+        <div class="muted small">Actual = SPY's close-to-close move compared with the move the VIX expected: one expected move = 40 points, 2.5 expected moves = 100.</div>
+      </div>
+      <div class="card" style="margin-top:16px">
+        <div class="card-title">Every prediction</div>
+        <table class="events-table" id="predTable"></table>
+      </div>
+    </section>
+
+    <!-- ============ LEARNING ============ -->
+    <section id="tab-learning" class="tabpane">
+      <div class="hist-head">
+        <div>
+          <h2>Learning</h2>
+          <div class="muted small">What the graded days have taught the app: which inputs predict SPY, how each chart reads the market, and the weights it has learned.</div>
+        </div>
+        <div class="spacer"></div>
+        <button class="btn" id="learnReset">Reset learning</button>
+      </div>
       <div class="card chart-grades-card">
         <div class="card-title">How well each chart's technical score reads the market</div>
         <p class="muted small">Each chart's score on its own, graded like the day's prediction: <strong>1 Day</strong> and <strong>120 Sessions</strong> against that day's close, <strong>1 Week</strong> against SPY's move over the next 5 trading days (so its grades arrive a week later). Shown for comparison – the prediction and the learning use the overall day score.</p>
@@ -212,12 +250,6 @@
         <p class="muted small">Every news category, chart and chart part, graded on its own. An input "takes a side" when its score is at least 20 from zero; it's right when SPY then moved that way <strong>after the scan</strong> (whatever SPY had already done by the time of the scan was a reaction, not a prediction). Correlation (−1 to +1) shows how closely its score tracks the size of that move. "Predictive" needs at least 10 calls and 55%+ right; "misleading" means 45% or less.</p>
         <div id="inputsTiming" class="muted small"></div>
         <table class="weights inputs-table" id="inputsTable"></table>
-      </div>
-      <div class="card">
-        <div class="card-title">Predicted vs. actual market move</div>
-        <div class="legend" id="histLegend"></div>
-        <div id="histChart" class="chart"></div>
-        <div class="muted small">Actual = SPY's close-to-close move compared with the move the VIX expected: one expected move = 40 points, 2.5 expected moves = 100.</div>
       </div>
       <div class="grid-2">
         <div class="card">
@@ -234,10 +266,6 @@
           <div class="card-title">Learning log</div>
           <div id="learnLog" class="learn-log"></div>
         </div>
-      </div>
-      <div class="card" style="margin-top:16px">
-        <div class="card-title">Every prediction</div>
-        <table class="events-table" id="predTable"></table>
       </div>
     </section>
 

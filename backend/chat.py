@@ -22,7 +22,8 @@ from .news_agent import SCORING_RUBRIC
 
 log = logging.getLogger(__name__)
 
-PAGES = {"dashboard": "Dashboard", "spy": "SPY Analysis", "calendar": "Calendar", "history": "Score History"}
+PAGES = {"dashboard": "Dashboard", "spy": "SPY Analysis", "markets": "Markets", "calendar": "Calendar",
+         "history": "Score History", "learning": "Learning"}
 MAX_TURNS = 12          # earlier messages are dropped so the conversation fits in the model's memory
 MAX_MESSAGE_CHARS = 4000
 CHAT_CTX = 16384        # the snapshot is ~3-5k tokens; leave room for thinking and the answer
@@ -90,7 +91,7 @@ HOW_SCORES_WORK = f"""HOW THE APP'S NUMBERS ARE MADE (use this to explain; never
    from zero it made a call, right if SPY then moved that way; "predictive" = 10+ calls and 55%+ right,
    "misleading" = 45% or less. Headlines that came out after the scan are logged as news the
    prediction couldn't have known. Multipliers drift slowly back to x1 without new evidence.
-   VOLATILITY (not part of the day score): the dashboard's "Volatility & expected move" card compares
+   VOLATILITY (not part of the day score): the Markets page's "Volatility & expected move" card compares
    VIX (implied volatility) with SPY's realized volatility over 10 and 20 days (annualized standard deviation
    of daily returns). VIX 4+ points above 20-day realized = options "rich" (selling premium has the edge);
    VIX at or below realized = "cheap" (buying premium is better value); otherwise "fair". Term structure:
@@ -376,9 +377,12 @@ def snapshot(dash: dict, history: dict | None, page: str, asked: str = "", chart
         em = t["expected_move"]
         out.append(f"VIX-implied expected move: ±{em['daily']} today ({em['daily_range'][0]}-{em['daily_range'][1]}), "
                    f"±{em['weekly']} this week")
+    from . import positioning, world
     from .volatility import summary_lines
 
     out += summary_lines(t.get("vol_regime"), t.get("straddle"))
+    out += world.summary_lines(t.get("world"))
+    out += positioning.summary_lines(t.get("positioning"))
     if t.get("signals"):
         out.append("Signals: " + "; ".join(f"{s['text']} ({s['tone']})" for s in t["signals"]))
     for span, f in (t.get("frames") or {}).items():
@@ -450,7 +454,7 @@ def snapshot(dash: dict, history: dict | None, page: str, asked: str = "", chart
         moved = [f"{names.get(k, k)} {_mult_text(v)}" for k, v in m.get("multipliers", {}).items()]
         if moved:
             out.append("News category multipliers: " + "; ".join(moved))
-        graded = [p for p in history.get("predictions", []) if p.get("outcome")][-8 if page == "history" else -4:]
+        graded = [p for p in history.get("predictions", []) if p.get("outcome")][-8 if page in ("history", "learning") else -4:]
         for p in graded:
             oc = p["outcome"]
             parts = ", ".join(f"{c['name'].split(' (')[0]} {_signed(c['score'])}" for c in p.get("tech_components") or [])
