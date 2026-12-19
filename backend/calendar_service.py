@@ -2,7 +2,8 @@
 
 Sources (no API keys needed):
   - computed: NYSE holidays, early closes, OPEX / quad witching, FOMC (market_calendar.py)
-  - mega-cap earnings dates from Yahoo Finance (yfinance)
+  - earnings of SPY's 50 biggest holdings from Yahoo Finance (yfinance): date, before the open or
+    after the close, and the EPS / revenue estimates
   - this week's US economic releases (CPI, PPI, jobs, PCE, GDP, Fed speakers...) with forecast and
     previous values, from the free Forex Factory weekly calendar feed
 """
@@ -21,13 +22,13 @@ from .config import settings
 from .event_info import enrich
 from .event_results import attach
 from .market_calendar import computed_events
+from .spy_holdings import HIGH_WEIGHT, TOP_HOLDINGS, importance
 
 log = logging.getLogger(__name__)
 ET = ZoneInfo("America/New_York")
 
-EARNINGS_TICKERS = ["AAPL", "MSFT", "NVDA", "AMZN", "GOOGL", "META", "AVGO", "TSLA", "BRK-B", "JPM",
-                    "LLY", "V", "WMT", "COST", "ORCL", "NFLX"]
-TOP_WEIGHTS = {"AAPL", "MSFT", "NVDA", "AMZN", "GOOGL", "META", "AVGO", "TSLA"}
+EARNINGS_TICKERS = list(TOP_HOLDINGS)  # SPY's 50 biggest holdings (spy_holdings.py)
+EARNINGS_REFRESH_HOURS = 20  # earnings dates and times are re-read about once a day, in the background
 ECON_FEED = "https://nfs.faireconomy.media/ff_calendar_thisweek.json"
 
 _INFLATION = ("cpi", "ppi", "pce", "inflation", "price index")
@@ -100,73 +101,184 @@ def _earnings_dates(cal) -> list:
         return []
 
 
-def fetch_earnings(tickers: list[str] = EARNINGS_TICKERS) -> list[dict]:
+def _cal_value(cal, key: str) -> float | None:
+    try:
+        v = cal.get(key) if isinstance(cal, dict) else cal.loc[key].dropna().iloc[0]
+        v = float(v)
+        return None if v != v else v
+    except Exception:
+        return None
+
+
+def report_time(info: dict, d: date) -> tuple[str, str]:
+    """(session, time_et) of a report on `d` from Yahoo's quote info: "before-open" / "after-close" with
+    its clock time, or ("", "") when Yahoo only has an estimated date or no usable time."""
+    if not info or info.get("isEarningsDateEstimate"):
+        return "", ""
+    ts = info.get("earningsTimestampStart") or info.get("earningsTimestamp")
+    if not ts:
+        return "", ""
+    try:
+        when = datetime.fromtimestamp(int(ts), ET)
+    except (TypeError, ValueError, OSError):
+        return "", ""
+    if when.date() != d or (when.hour, when.minute) == (0, 0):
+        return "", ""
+    clock = when.strftime("%I:%M %p").lstrip("0") + " ET"
+    if (when.hour, when.minute) < (9, 30):
+        return "before-open", f"{clock} · before the open"
+    if when.hour >= 16:
+        return "after-close", f"{clock} · after the close"
+    return "", ""
+
+
+def earnings_event(sym: str, cal, info: dict | None, today: date) -> dict | None:
+    """The calendar event for `sym`'s next report, or None."""
+    dates = _earnings_dates(cal)
+    if not dates:
+        return None
+    d = dates[0]
+    d = d.date() if hasattr(d, "date") and callable(d.date) else d
+    if not isinstance(d, date) or d < today:
+        return None
+    company, weight = TOP_HOLDINGS.get(sym, (sym, 0.0))
+    session, time_et = report_time(info or {}, d)
+    eps, rev = _cal_value(cal, "Earnings Average"), _cal_value(cal, "Revenue Average")
+    estimated = len(dates) > 1 or bool((info or {}).get("isEarningsDateEstimate"))
+    when = {"before-open": "Reports before the open: today's session is the reaction.",
+            "after-close": "Reports after the close: the next session is the reaction."}.get(session, "")
+    notes = " ".join(x for x in (
+        f"{company}, about {weight:.1f}% of SPY." + (" Can move the whole index." if weight >= HIGH_WEIGHT else ""),
+        f"EPS estimate ${eps:.2f}." if eps is not None else "",
+        f"Revenue estimate ${rev / 1e9:.1f}B." if rev else "",
+        when, "Date may be an estimate." if estimated else "") if x)
+    return {"date": d.isoformat(), "time_et": time_et, "title": f"{sym} earnings", "category": "earnings",
+            "importance": importance(weight), "notes": notes, "source": "yfinance",
+            "symbol": sym, "company": company, "weight": weight, "session": session,
+            "eps_estimate": eps, "revenue_estimate": rev, "date_estimated": estimated,
+            "forecast": f"EPS ${eps:.2f}" if eps is not None else ""}
+
+
+def fetch_earnings(tickers: list[str] | None = None) -> list[dict]:
+    """The next report of each of SPY's top holdings (about a minute: two Yahoo calls per company,
+    one at a time, so other downloads get their turn in between)."""
     import yfinance as yf
 
     from .yahoo import LOCK
 
     today = datetime.now(ET).date()
-    out = []
-    for sym in tickers:
+    out, failed = [], 0
+    for sym in tickers or EARNINGS_TICKERS:
         try:
             with LOCK:  # one yfinance call at a time (see yahoo.py)
-                cal = yf.Ticker(sym).calendar
-            dates = _earnings_dates(cal)
+                t = yf.Ticker(sym)
+                cal = t.calendar
+            info = None
+            if _earnings_dates(cal):
+                try:
+                    with LOCK:
+                        info = t.info
+                except Exception as exc:  # the time is a nice-to-have
+                    log.info("earnings time lookup failed for %s: %s", sym, exc)
+            e = earnings_event(sym, cal, info, today)
         except Exception as exc:
             log.warning("earnings lookup failed for %s: %s", sym, exc)
+            failed += 1
             continue
-        if not dates:
-            continue
-        d = dates[0]
-        d = d.date() if hasattr(d, "date") and callable(d.date) else d
-        if not isinstance(d, date) or d < today:
-            continue
-        out.append({
-            "date": d.isoformat(), "time_et": "", "title": f"{sym} earnings", "category": "earnings",
-            "importance": "high" if sym in TOP_WEIGHTS else "medium",
-            "notes": "Top-10 S&P 500 weight – can move the whole index." if sym in TOP_WEIGHTS
-            else "Large S&P 500 company." + (" Date may be an estimate." if len(dates) > 1 else ""),
-            "source": "yfinance",
-        })
+        if e:
+            out.append(e)
+    if failed and not out:
+        raise RuntimeError(f"no earnings dates could be read ({failed} lookups failed)")
     return out
 
 
-async def refresh(days: int = 45) -> dict:
+def earnings_due(now: datetime | None = None) -> bool:
+    """Re-read the earnings dates? Once every EARNINGS_REFRESH_HOURS, or when this version tracks
+    companies the stored list doesn't have yet."""
+    now = now or datetime.now(ET)
+    stored = storage.load("calendar") or {}
+    at = _checked(stored, "earnings")
+    if not at or stored.get("earnings_tickers") != len(EARNINGS_TICKERS):
+        return True
+    return now - datetime.fromisoformat(at) >= timedelta(hours=EARNINGS_REFRESH_HOURS)
+
+
+def _merge_earnings(stored: dict, earnings: list[dict] | None, error: str | None, now: datetime) -> dict:
+    """The stored calendar with new earnings dates (or, after a failed lookup, the ones it had)."""
+    today = now.date()
+    old = stored.get("fetched_events", [])
+    others = [e for e in old if e.get("source") != "yfinance"]
+    if earnings is None:  # failed: keep what we had
+        kept = [e for e in old if e.get("source") == "yfinance"]
+    else:
+        # Yahoo only lists upcoming earnings, and moves on to next quarter's date once a company has
+        # reported: keep the last two weeks' reports (today's included) so their results can be shown.
+        recent = (today - timedelta(days=14)).isoformat()
+        new_keys = {(e["title"], e["date"]) for e in earnings}
+        kept = [e for e in old if e.get("source") == "yfinance" and recent <= e["date"] <= today.isoformat()
+                and (e["title"], e["date"]) not in new_keys] + earnings
+    errors = [x for x in stored.get("errors") or [] if not x.startswith("earnings")] + ([f"earnings: {error}"] if error else [])
+    out = {**stored, "fetched_events": others + kept, "errors": errors}
+    if earnings is not None:
+        out.update(earnings_checked_at=now.isoformat(), earnings_tickers=len(EARNINGS_TICKERS))
+    else:
+        out["earnings_checked_at"] = _checked(stored, "earnings")
+    return out
+
+
+async def refresh_earnings() -> dict:
+    """Re-read the earnings dates and times (runs in the background: about a minute)."""
     import asyncio
 
-    earnings, econ, errors = [], [], []
-    econ_ok = earnings_ok = False
+    error, earnings = None, None
+    try:
+        earnings = await asyncio.to_thread(fetch_earnings)
+    except Exception as exc:
+        error = str(exc) or type(exc).__name__
+    payload = _merge_earnings(storage.load("calendar") or {}, earnings, error, datetime.now(ET))
+    storage.save("calendar", payload)
+    if error:
+        raise RuntimeError(error)
+    return payload
+
+
+async def refresh(days: int = 45, with_earnings: bool | None = None) -> dict:
+    """Re-read this week's economic releases, and the earnings dates when `with_earnings` (None: when
+    they're due, see earnings_due)."""
+    import asyncio
+
+    if with_earnings is None:
+        with_earnings = earnings_due()
+    econ, errors = [], []
+    econ_ok = False
     # the economic feed first: it's one quick download, and the full scan waits for it
     try:
         econ = await asyncio.to_thread(fetch_econ_week)
         econ_ok = True
     except Exception as exc:
         errors.append(f"economic calendar: {exc}")
-    try:
-        earnings = await asyncio.to_thread(fetch_earnings)
-        earnings_ok = True
-    except Exception as exc:
-        errors.append(f"earnings: {exc}")
-    if not earnings_ok and not econ_ok:
-        raise RuntimeError("; ".join(errors))
+    earnings, earn_err = None, None
+    if with_earnings:
+        try:
+            earnings = await asyncio.to_thread(fetch_earnings)
+        except Exception as exc:
+            earn_err = str(exc) or type(exc).__name__
+    if not econ_ok and (earn_err or not with_earnings):
+        raise RuntimeError("; ".join(errors + ([f"earnings: {earn_err}"] if earn_err else [])))
     stored = storage.load("calendar") or {}
-    old = stored.get("fetched_events", [])
     now = datetime.now(ET)
-    today = now.date()
+    week = week_of(now.date())
+    old = stored.get("fetched_events", [])
     # keep previously fetched economic events (the feed only covers the current week)
-    week = week_of(today)
-    kept = [e for e in old if e.get("source") == "econ-feed" and not (econ_ok and week[0] <= e["date"] <= week[1])]
-    # Yahoo only lists upcoming earnings, and moves on to next quarter's date once a company has
-    # reported: keep the last two weeks' reports (today's included) so their results can be shown.
-    recent = (today - timedelta(days=14)).isoformat()
-    new_keys = {(e["title"], e["date"]) for e in earnings}
-    kept += [e for e in old if e.get("source") == "yfinance" and recent <= e["date"] <= today.isoformat()
-             and (e["title"], e["date"]) not in new_keys]
-    if not earnings_ok:  # keep the upcoming ones we knew, too
-        kept += [e for e in old if e.get("source") == "yfinance" and e["date"] > today.isoformat()]
-    payload = {"updated_at": now.isoformat(), "fetched_events": kept + econ + earnings, "errors": errors,
-               "econ_checked_at": now.isoformat() if econ_ok else _checked(stored, "econ"),
-               "earnings_checked_at": now.isoformat() if earnings_ok else _checked(stored, "earnings")}
+    kept = [e for e in old if e.get("source") != "econ-feed" or not (econ_ok and week[0] <= e["date"] <= week[1])]
+    base = {**stored, "fetched_events": kept + econ}
+    if with_earnings:
+        base = _merge_earnings(base, earnings, earn_err, now)
+    else:
+        base["earnings_checked_at"] = _checked(stored, "earnings")
+    errors += [x for x in base.get("errors") or [] if x.startswith("earnings")]
+    payload = {**base, "updated_at": now.isoformat(), "errors": errors,
+               "econ_checked_at": now.isoformat() if econ_ok else _checked(stored, "econ")}
     storage.save("calendar", payload)
     return payload
 

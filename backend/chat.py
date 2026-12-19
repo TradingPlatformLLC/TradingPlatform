@@ -37,8 +37,8 @@ HOW_SCORES_WORK = f"""HOW THE APP'S NUMBERS ARE MADE (use this to explain; never
    last "full scan" (the "Run full scan" button). For each category you read the collected headlines and scored them with this
    rubric. The saved headline, rationale and key events below are your own reasoning from that scan.
 {SCORING_RUBRIC}
-   Scheduled releases: Inflation, Fed & rates, Economic data and Mega-cap earnings have release dates known
-   in advance (CPI, PPI, PCE, jobs, retail sales, FOMC decisions, mega-cap earnings). Each full scan first
+   Scheduled releases: Inflation, Fed & rates, Economic data and earnings (SPY's top 50 holdings, with before-the-open / after-the-close times and EPS estimates) have release dates known
+   in advance (CPI, PPI, PCE, jobs, retail sales, FOMC decisions, big-company earnings). Each full scan first
    refreshes the calendar, then: on a RELEASE DAY (a release today, or late yesterday like a 2 PM FOMC
    decision or earnings after the close) the category is scored around it: before the release on what's
    priced in (low confidence), after it on the surprise versus the forecast. On an OFF DAY only headlines

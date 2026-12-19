@@ -1,7 +1,7 @@
 """Which news categories have a scheduled catalyst today, so the full scan can treat them differently.
 
 Some catalysts are known in advance: CPI, PPI, PCE, the jobs report, retail sales, FOMC decisions,
-mega-cap earnings dates. Others (wars, sanctions, a surprise policy move) can happen any time.
+the earnings dates of SPY's top 50 holdings. Others (wars, sanctions, a surprise policy move) can happen any time.
 Scoring an inflation category every day as if an inflation report had just come out invites the
 model to read week-old CPI commentary as news. So the full scan checks the calendar first:
 
@@ -56,8 +56,8 @@ def _counts_today(e: dict, today: str, prev: str) -> bool:
         return True
     if e["date"] != prev:
         return False
-    if e.get("category") == "earnings":  # mega-caps mostly report after the close: today is the reaction
-        return True
+    if e.get("category") == "earnings":  # yesterday after the close (or at an unknown time): today reacts;
+        return e.get("session") != "before-open"  # yesterday before the open was yesterday's reaction
     t = _released_at(e)
     return (t.hour, t.minute) >= LATE_RELEASE
 
@@ -83,12 +83,36 @@ def build(events: list[dict], cov: dict, now: datetime) -> dict:
                     + "), so this category was scored as usual.")
         else:
             mode, note = "off_day", ""
-        plans[key] = {"mode": mode, "note": note,
+        if key == "earnings":
+            extra = {"week_note": earnings_week(mine, now)}
+        else:
+            extra = {}
+        plans[key] = {"mode": mode, "note": note, **extra,
                       "events": [_brief(e, now) for e in releases],
                       "minor": [_brief(e, now) for e in minor],
                       "upcoming": [_brief(e, now) for e in upcoming]}
     return {"built_at": now.isoformat(), "categories": plans, "problems": cov.get("problems") or [],
             "econ_through": cov.get("econ_through")}
+
+
+def earnings_week(events: list[dict], now: datetime) -> str:
+    """One line for the AI: which of SPY's top holdings report in the next 7 days, and how much of
+    SPY they add up to."""
+    today = now.astimezone(ET).date()
+    end = (today + timedelta(days=7)).isoformat()
+    evs = sorted((e for e in events if e.get("category") == "earnings" and e.get("weight")
+                  and today.isoformat() <= e["date"] <= end), key=lambda e: (e["date"], -e["weight"]))
+    if not evs:
+        return "No top-50 SPY company reports earnings in the next 7 days."
+    total = sum(e["weight"] for e in evs)
+
+    def one(e):
+        day = "today" if e["date"] == today.isoformat() else f"{date.fromisoformat(e['date']):%a %b %d}"
+        when = {"before-open": " before the open", "after-close": " after the close"}.get(e.get("session"), "")
+        est = f", EPS est ${e['eps_estimate']:.2f}" if e.get("eps_estimate") is not None else ""
+        return f"{e['symbol']} {day}{when} (~{e['weight']:.1f}% of SPY{est})"
+    return (f"Earnings in the next 7 days: {len(evs)} of SPY's top 50 holdings, together about {total:.0f}% of SPY: "
+            + "; ".join(one(e) for e in evs) + ".")
 
 
 def _brief(e: dict, now: datetime) -> dict:
