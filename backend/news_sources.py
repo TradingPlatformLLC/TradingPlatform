@@ -100,6 +100,26 @@ def dedupe_recent(items: list[dict], max_age_hours: int = 72, limit: int = 25) -
     return out[:limit]
 
 
+# How the news sources did since the last full scan's health check (health.check_news).
+stats: dict = {}
+
+
+def _count(kind: str, items: int = 0, error: str | None = None) -> None:
+    s = stats.setdefault(kind, {"calls": 0, "failures": 0, "items": 0, "last_error": None})
+    s["calls"] += 1
+    s["items"] += items
+    if error:
+        s["failures"] += 1
+        s["last_error"] = error
+
+
+def take_stats() -> dict:
+    """The counts so far, and start counting again."""
+    out = {k: dict(v) for k, v in stats.items()}
+    stats.clear()
+    return out
+
+
 def collect(cat: Category) -> tuple[list[dict], list[str]]:
     """Return (headlines, errors) for a category. Sources that fail are skipped, not fatal."""
     jobs = [("google", q) for q in cat.queries] + [("yahoo", t) for t in cat.tickers]
@@ -112,8 +132,11 @@ def collect(cat: Category) -> tuple[list[dict], list[str]]:
     with ThreadPoolExecutor(max_workers=6) as pool:
         for job, fut in [(j, pool.submit(run, j)) for j in jobs]:
             try:
-                items.extend(fut.result())
+                got = fut.result()
+                items.extend(got)
+                _count(job[0], len(got))
             except Exception as exc:
+                _count(job[0], error=f"{type(exc).__name__}: {exc}"[:160])
                 errors.append(f"{job[0]}:{job[1]}: {type(exc).__name__}")
                 log.warning("news source failed %s: %s", job, exc)
     return dedupe_recent(items), errors

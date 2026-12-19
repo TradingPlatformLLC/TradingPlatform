@@ -72,6 +72,7 @@ def defaults() -> dict:
         "grade_after_close_minutes": 15,
         "notify_topic": "",          # ntfy topic the phone subscribes to ("" = notifications off)
         "notify_when": "first",      # see notify.WHEN
+        "notify_data_problems": True,  # phone alert when a data source stops working (health.py)
         "chart": dict(CHART_DEFAULTS),
     }
 
@@ -126,7 +127,7 @@ def update(changes: dict) -> dict:
         if changes["clock"] not in ("12h", "24h"):
             raise ValueError("clock must be 12h or 24h")
         v["clock"] = changes["clock"]
-    for key in ("auto_scan_enabled", "scan_on_start", "ai_thinking", "incremental_scans"):
+    for key in ("auto_scan_enabled", "scan_on_start", "ai_thinking", "incremental_scans", "notify_data_problems"):
         if key in changes:
             v[key] = bool(changes[key])
     if "ai_model" in changes:

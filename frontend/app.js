@@ -180,6 +180,61 @@ function renderGlance(t) {
   $("glance").innerHTML = items.map(([k, val]) => `<div class="glance-row"><span class="muted">${k}</span><span>${val}</span></div>`).join("");
 }
 
+/* ---------------- data health (header) ---------------- */
+function renderHealth(h) {
+  const b = $("healthBtn");
+  b.hidden = !h || h.demo;
+  if (!h || h.demo) return;
+  const st = h.problems ? "bad" : h.watching ? "watch" : h.last_check ? "ok" : "none";
+  b.className = `health-btn ${st}`;
+  $("healthText").textContent = h.problems ? `${h.problems} data problem${h.problems === 1 ? "" : "s"}`
+    : h.watching ? "Checking data…" : h.last_check ? "Data OK" : "Data not checked yet";
+  b.title = h.problems ? `Data problems: ${h.names.join(", ")}. Click for details.`
+    : "Data health: every data source is checked after each update and scan. Click for details.";
+}
+
+const HEALTH_TEXT = { ok: "OK", problem: "Problem", watching: "Failed once – rechecking", skip: "Not checked now", unknown: "Not checked yet" };
+function healthHtml(d) {
+  const rows = (d.checks || []).map((c) => `<div class="health-row ${esc(c.status)}">
+    <div class="health-line"><span><i class="health-dot ${esc(c.status)}"></i>${esc(c.name)}</span>
+      <strong class="health-status ${esc(c.status)}">${esc(HEALTH_TEXT[c.status] || c.status)}</strong></div>
+    <div class="muted small">${esc(c.detail || "")}${c.status === "problem" && c.first_bad ? ` · since ${esc(fmtDateTime(c.first_bad))}` : ""}${c.last_ok && c.status !== "ok" ? ` · last OK ${esc(fmtDateTime(c.last_ok))}` : ""}</div></div>`).join("");
+  const log = (d.log || []).slice(0, 10).map((l) => `<li><span class="muted">${esc(fmtDateTime(l.at))}</span>
+    <strong class="${l.event === "fixed" ? "bull" : "bear"}-text">${l.event === "fixed" ? "Fixed" : "Problem"}</strong>
+    ${esc((d.checks || []).find((c) => c.key === l.key)?.name || l.key)}: ${esc(l.detail || "")}</li>`).join("");
+  return `<h3 id="modalTitle">Data health</h3>
+    <p class="muted small">After every quick update and full scan the app checks that each free data source still delivers sensible numbers. A check that fails twice in a row (or for 45 minutes) is a problem: your phone gets an alert${settingsData?.notify_topic ? "" : " (once a notification topic is set in Settings)"}, and another when it's fixed. Copy the report and send it to get it fixed.</p>
+    <div class="health-list">${rows || `<div class="muted">No checks have run yet. Press Check now.</div>`}</div>
+    <div class="set-buttons">
+      <button type="button" class="btn" id="healthCheck">Check now</button>
+      <button type="button" class="btn" id="healthCopy">Copy report</button>
+      <span class="muted small" id="healthNote">${d.last_check ? `Last checked ${esc(fmtDateTime(d.last_check))}` : ""}</span></div>
+    ${log ? `<h4>Recent problems and fixes</h4><ul class="health-log small">${log}</ul>` : ""}`;
+}
+
+let healthData = null;
+async function openHealth(anchor) {
+  try { healthData = await api("/api/health"); } catch (e) { showError(e.message); return; }
+  $("modalBody").innerHTML = healthHtml(healthData);
+  showModal(anchor);
+}
+$("healthBtn").onclick = () => openHealth($("healthBtn"));
+$("modalBody").addEventListener("click", async (ev) => {
+  if (ev.target.id === "healthCopy") {
+    try { await navigator.clipboard.writeText(healthData.report); $("healthNote").textContent = "Report copied."; }
+    catch { $("healthNote").textContent = "Couldn't copy: select the text below instead."; $("healthNote").insertAdjacentHTML("afterend", `<pre class="health-report">${esc(healthData.report)}</pre>`); }
+  }
+  if (ev.target.id === "healthCheck") {
+    ev.target.disabled = true;
+    $("healthNote").textContent = "Checking every data source (takes a few seconds)…";
+    try {
+      healthData = await api("/api/health/check", { method: "POST" });
+      $("modalBody").innerHTML = healthHtml(healthData);
+      renderHealth(healthData);
+    } catch (e) { $("healthNote").textContent = `Check failed: ${e.message}`; ev.target.disabled = false; }
+  }
+});
+
 function renderWorld(w) {
   const rows = w?.markets || [];
   $("worldCard").hidden = !rows.length;
@@ -321,6 +376,7 @@ function renderDashboard(d) {
   renderVol(t);
   renderHoldings(t.breadth);
   renderWorld(t.world);
+  renderHealth(state.dash?.health);
   renderGlance(t);
   renderPositioning(t.positioning);
   list($("biasCautions"), b.cautions);
@@ -1816,6 +1872,8 @@ function settingsHtml() {
       <div id="notifyNote" class="small" aria-live="polite"></div>
       <label class="set-row"><span>When to send</span>
         <select data-set="notify_when" ${s.notify_topic ? "" : "disabled"}>${Object.entries(s.notify_choices || {}).map(([v, l]) => opt(v, l, s.notify_when)).join("")}</select></label>
+      <label class="set-row"><span><span>Alert me about data problems${info("When a data source stops working or starts sending numbers that don't make sense (two checks in a row), and again when it's fixed. Catches quiet failures before they spoil weeks of predictions")}</span></span>
+        <input type="checkbox" data-set="notify_data_problems" ${s.notify_data_problems ? "checked" : ""}></label>
       ${s.notify_status?.error ? `<div class="bear-text small">Last notification failed: ${esc(s.notify_status.error)}</div>`
         : s.notify_status?.last_sent ? `<div class="muted small">Last sent ${esc(fmtDateTime(s.notify_status.last_sent))}: ${esc(s.notify_status.last_title)}</div>` : ""}
     </div>
