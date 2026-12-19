@@ -2,7 +2,7 @@
 
 Three readings, each optional (a missing one is left out):
 
-* Leadership – today's % change of the 8 biggest SPY holdings, weighted roughly by their size in SPY.
+* Leadership – today's % change of the 10 biggest SPY holdings, weighted roughly by their size in SPY.
   SPY is market-cap weighted, so when they move together SPY follows.
 * Breadth – RSP, the equal-weight S&P 500 ETF: every stock counts the same, so it shows what the
   typical stock is doing. SPY up while RSP is down = a narrow rally carried by a few names.
@@ -29,7 +29,10 @@ ET = ZoneInfo("America/New_York")
 
 # The biggest SPY holdings and their rough weight in SPY (%), for a size-weighted average. The weights
 # drift over time; only their relative size matters here.
-LEADERS = {"NVDA": 7.0, "MSFT": 6.5, "AAPL": 6.5, "AMZN": 4.0, "GOOGL": 3.8, "META": 3.0, "AVGO": 2.5, "TSLA": 2.0}
+LEADERS = {"NVDA": 7.0, "MSFT": 6.5, "AAPL": 6.5, "AMZN": 4.0, "GOOGL": 3.8, "META": 3.0, "AVGO": 2.5, "TSLA": 2.0,
+           "BRK-B": 1.7, "JPM": 1.5}
+NAMES = {"NVDA": "Nvidia", "MSFT": "Microsoft", "AAPL": "Apple", "AMZN": "Amazon", "GOOGL": "Alphabet",
+         "META": "Meta", "AVGO": "Broadcom", "TSLA": "Tesla", "BRK-B": "Berkshire Hathaway", "JPM": "JPMorgan Chase"}
 EQUAL_WEIGHT = "RSP"
 TWO_YEAR = ("2YY=F", "^FVX")  # Yahoo's 2-year yield (CBOT 2-year yield futures); the 5-year if it's missing
 YIELD_NAMES = {"2YY=F": "2-year", "^FVX": "5-year"}
@@ -73,14 +76,25 @@ def _changes(symbols: list[str]) -> dict[str, dict]:
 
 
 def _demo() -> dict:
-    return {"leaders": {"NVDA": 1.2, "MSFT": 0.4, "AAPL": 0.3, "AMZN": -0.2, "GOOGL": 0.6, "META": 0.9,
-                        "AVGO": 1.5, "TSLA": -0.8},
+    leaders = {"NVDA": 1.2, "MSFT": 0.4, "AAPL": 0.3, "AMZN": -0.2, "GOOGL": 0.6, "META": 0.9, "AVGO": 1.5,
+               "TSLA": -0.8, "BRK-B": 0.1, "JPM": -0.3}
+    prices = {"NVDA": 181.4, "MSFT": 492.3, "AAPL": 271.9, "AMZN": 228.6, "GOOGL": 301.2, "META": 664.8,
+              "AVGO": 352.7, "TSLA": 436.1, "BRK-B": 498.5, "JPM": 312.4}
+    return {"leaders": leaders,
+            "quotes": {s_: {"price": prices[s_], "change_pct": c, "prev_close": round(prices[s_] / (1 + c / 100), 2)}
+                       for s_, c in leaders.items()},
             "rsp_change_pct": 0.15, "yield_name": "2-year", "yield": 3.95, "yield_change_bp": -3.0,
             "fetched_at": datetime.now(ET).isoformat(), "source": "demo"}
 
 
 def fetch(force: bool = False) -> dict:
-    """The raw readings ({} when nothing could be downloaded), cached for 5 minutes."""
+    """The raw readings ({} when nothing could be downloaded), cached for 5 minutes. With them, the
+    holdings' names and rough weights for the dashboard's list."""
+    data = _fetch(force)
+    return {**data, "names": NAMES, "weights": LEADERS} if data else data
+
+
+def _fetch(force: bool) -> dict:
     if settings.demo_mode:
         return _demo()
     hit = _cache.get("data")
@@ -92,6 +106,7 @@ def fetch(force: bool = False) -> dict:
         log.warning("breadth download failed: %s", exc)
         return hit[1] if hit else {}
     data: dict = {"leaders": {s: ch[s]["change_pct"] for s in LEADERS if s in ch},
+                  "quotes": {s: ch[s] for s in LEADERS if s in ch},  # price, prev close, % (dashboard list)
                   "fetched_at": datetime.now(ET).isoformat(), "source": "live"}
     if EQUAL_WEIGHT in ch:
         data["rsp_change_pct"] = ch[EQUAL_WEIGHT]["change_pct"]
