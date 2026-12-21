@@ -17,7 +17,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.responses import HTMLResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import breadth, health, news_sources, world, positioning, calendar_service, catalyst_schedule, chat, notify, event_results, forecast, volatility, learning, market_data, news_watch, scoring, storage, user_settings, llm, ai_models
+from . import breadth, day_review, health, news_sources, world, positioning, calendar_service, catalyst_schedule, chat, notify, event_results, forecast, volatility, learning, market_data, news_watch, scoring, storage, user_settings, llm, ai_models
 from .config import APP_VERSION, FRONTEND_DIR, settings
 from .demo_data import sample_brief, sample_news_watch
 from .market_calendar import is_trading_day, market_close
@@ -612,6 +612,7 @@ async def run_quick_update() -> None:
                 except asyncio.TimeoutError:
                     problems.append("calendar refresh timed out")
             await step("Grading past predictions", grade_predictions)
+            asyncio.create_task(send_final_grades())  # its AI explanation runs in the background
             brief = latest_brief()
             if brief:
                 watch = await step("Checking headlines", news_watch.check, brief)
@@ -623,6 +624,40 @@ async def run_quick_update() -> None:
     finally:
         quick_state.update(running=False, step="", last_run=datetime.now(ET).isoformat(),
                            error="; ".join(problems) or None)
+
+
+review_state: dict = {"running": False, "last_sent": None, "last_title": None, "error": None}
+
+
+async def send_final_grades(now: datetime | None = None) -> int:
+    """Each newly graded day: explain why the call was right or wrong (saved with the day) and send it
+    to the phone. Once per day, whichever grading got there first. Never raises."""
+    if settings.demo_mode or review_state["running"]:
+        return 0
+    review_state["running"] = True
+    sent = 0
+    try:
+        cfg = user_settings.get()
+        for rec in await asyncio.to_thread(lambda: day_review.to_send(learning.load_preds(), now)):
+            review = rec.get("review") or await day_review.explain(rec)
+            if not rec.get("review"):
+                await asyncio.to_thread(learning.save_review, rec["target_date"], review)
+            if cfg.get("notify_final_grade") and cfg.get("notify_topic"):
+                title, msg, tags = day_review.compose(rec, review)
+                try:
+                    await asyncio.to_thread(notify.send, cfg["notify_topic"], title, msg, tags)
+                except Exception as exc:  # try again at the next grading (the review is already saved)
+                    log.warning("the final grade notification failed: %s", exc)
+                    review_state["error"] = f"{type(exc).__name__}: {exc}"
+                    break
+                review_state.update(last_sent=datetime.now(ET).isoformat(), last_title=title, error=None)
+                sent += 1
+            day_review.mark_sent(rec["target_date"])
+    except Exception:
+        log.exception("final grade review failed")
+    finally:
+        review_state["running"] = False
+    return sent
 
 
 health_state: dict = {"running": False, "error": None}
@@ -821,6 +856,7 @@ async def _run_final_grade() -> int:
         n = await asyncio.to_thread(grade_predictions, True)
         grade_state.update(last_run=datetime.now(ET).isoformat(), graded=n, error=None)
         log.info("final grade at the close: %d prediction(s) graded", n)
+        asyncio.create_task(send_final_grades())  # the AI's explanation mustn't hold up a scan
         return n
     except Exception as exc:
         log.exception("final grade failed")
@@ -833,6 +869,7 @@ async def final_grade_loop() -> None:
         if await asyncio.to_thread(learning.surprise_due):
             await check_surprise_news(final_check=False)
             await asyncio.to_thread(grade_predictions)
+        asyncio.create_task(send_final_grades())  # a grade saved while the program was off is still sent
     except Exception:
         log.exception("late-news check at start-up failed")
     while True:

@@ -1610,6 +1610,8 @@ function openPrediction(p, anchor) {
        ${o.after_scan && Math.abs(o.after_scan.known_pct) >= 0.05 ? `<p class="muted small">SPY had already moved ${o.after_scan.known_pct >= 0 ? "+" : ""}${fmt(o.after_scan.known_pct, 2)}% by the time of the scan (a reaction, not a prediction). After the scan SPY went ${o.after_scan.return_pct >= 0 ? "+" : ""}${fmt(o.after_scan.return_pct, 2)}% (actual ${signed(o.after_scan.actual_score)}) – that is what the grade, the learning and the input report judge.</p>` : ""}`
       : p.preview ? `<p class="muted small"><span class="live-tag">so far</span> Not graded yet – this is where it stands right now.</p>${previewHtml(p, true)}`
       : `<p class="muted">Not graded yet – waiting for ${horizonDays(p) > 1 ? "the close 5 trading days on" : "the close on this day"}.</p>`}
+    ${p.review?.text ? `<h4>Why it was ${(p.forecast?.result ? p.forecast.result.direction_hit : o?.direction_hit) ? "right" : "wrong"}</h4>
+      <p class="review-text">${esc(p.review.text)}</p><div class="muted tiny">${p.review.by === "ai" ? "Written by the local AI from the grading's facts" : "From the grading's facts"} after the close; also sent to your phone.</div>` : ""}
     ${timelineHtml(p, names)}
     ${inputGradesHtml(p)}
     ${laterNewsHtml(p, names)}
@@ -1874,6 +1876,8 @@ function settingsHtml() {
         <select data-set="notify_when" ${s.notify_topic ? "" : "disabled"}>${Object.entries(s.notify_choices || {}).map(([v, l]) => opt(v, l, s.notify_when)).join("")}</select></label>
       <label class="set-row"><span><span>Alert me about data problems${info("When a data source stops working or starts sending numbers that don't make sense (two checks in a row), and again when it's fixed. Catches quiet failures before they spoil weeks of predictions")}</span></span>
         <input type="checkbox" data-set="notify_data_problems" ${s.notify_data_problems ? "checked" : ""}></label>
+      <label class="set-row"><span><span>Send the final grade${info("After the close, once the day is graded: the date, SPY's close, the morning's guess, whether it was right, and why")}</span></span>
+        <input type="checkbox" data-set="notify_final_grade" ${s.notify_final_grade ? "checked" : ""}></label>
       ${s.notify_status?.error ? `<div class="bear-text small">Last notification failed: ${esc(s.notify_status.error)}</div>`
         : s.notify_status?.last_sent ? `<div class="muted small">Last sent ${esc(fmtDateTime(s.notify_status.last_sent))}: ${esc(s.notify_status.last_title)}</div>` : ""}
     </div>

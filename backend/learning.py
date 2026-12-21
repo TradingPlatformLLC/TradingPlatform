@@ -747,6 +747,18 @@ def surprise_due(now: datetime | None = None) -> list[dict]:
 
 
 @_one_at_a_time
+def save_review(target_date: str, review: dict) -> bool:
+    """Keep the after-the-close explanation of why the day's call was right or wrong (day_review.py)."""
+    preds = load_preds()
+    rec = next((p for p in preds if p["target_date"] == target_date), None)
+    if not rec:
+        return False
+    rec["review"] = review
+    save_preds(preds)
+    return True
+
+
+@_one_at_a_time
 def save_surprise(target_date: str, surprise: dict) -> bool:
     preds = load_preds()
     rec = next((p for p in preds if p["target_date"] == target_date), None)
