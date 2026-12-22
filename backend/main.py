@@ -11,17 +11,18 @@ import logging
 import time
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
+from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
 from fastapi import FastAPI, HTTPException
-from fastapi.responses import HTMLResponse, StreamingResponse
+from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 from . import breadth, day_review, health, news_sources, world, positioning, calendar_service, catalyst_schedule, chat, notify, event_results, forecast, volatility, learning, market_data, news_watch, scoring, storage, user_settings, llm, ai_models
 from .config import APP_VERSION, FRONTEND_DIR, settings
 from .demo_data import sample_brief, sample_news_watch
 from .market_calendar import is_trading_day, market_close
-from .market_data import frame_technicals, get_daily, get_daily_now, intraday_chart, latest_quote
+from .market_data import frame_technicals, get_daily, get_daily_now, intraday_chart, latest_quote, settled_daily
 from .technicals import analyze, label_for
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -39,13 +40,27 @@ QUICK_STEP_TIMEOUT = 90  # seconds; a slow data source can't keep a quick update
 FRESH_SCAN_MINUTES = 60  # a full scan younger than this isn't repeated at start-up or by the auto scan
 
 
+_background: set = set()
+
+
+def background(coro) -> asyncio.Task:
+    """Start a task nobody waits for. asyncio itself keeps only a weak reference to a task, so one
+    that isn't held somewhere can be thrown away half-way through."""
+    task = asyncio.create_task(coro)
+    _background.add(task)
+    task.add_done_callback(_background.discard)
+    return task
+
+
 # ---------------------------------------------------------------- building blocks
 
 def spy_technicals(force: bool = False) -> dict:
     # Before the open the score uses the pre-market price (a provisional bar for today). This is
     # what the screen and a scan's prediction see; grading always uses the official daily closes.
     spy, src, provisional = get_daily_now(settings.ticker, force)
-    vix, _ = get_daily("^VIX", force)
+    vix, vix_src = get_daily("^VIX", force)
+    if vix_src == "demo" and not settings.demo_mode:
+        vix = None  # Yahoo sent no VIX: leave it out rather than score real SPY prices with a sample VIX
     lead = None
     if src != "demo" or settings.demo_mode:
         try:  # the biggest SPY stocks, the equal-weight S&P 500 and the 2-year yield (breadth.py)
@@ -64,6 +79,8 @@ def spy_technicals(force: bool = False) -> dict:
     report["data_source"] = src
     report["provisional"] = provisional
     report["computed_at"] = datetime.now(ET).isoformat()
+    before = spy[spy.index.date < datetime.now(ET).date()]
+    report["prev_close"] = float(before["Close"].iloc[-1]) if len(before) else None  # the last close before today
     # The same five parts scored on the 1-day (5-minute) and 1-week (15-minute) charts' bars. These are
     # shown and saved with each prediction; the overall score and the learning use the daily score.
     report["frames"], report["frames_missing"] = {}, {}
@@ -186,11 +203,13 @@ def grade_predictions(fresh: bool = False) -> int:
     prices again instead of using the 5-minute cache (the end-of-day final grade does)."""
     if settings.demo_mode:
         return 0
-    spy, src = get_daily(settings.ticker, fresh)
     try:
+        spy, src = settled_daily(settings.ticker, fresh)
         n = learning.update(spy, data_is_real=src != "demo")
-    except Exception:
+        grade_state["error"] = None
+    except Exception as exc:  # shown by the data health check, or no day would ever be graded unnoticed
         log.exception("grading predictions failed")
+        grade_state["error"] = f"{type(exc).__name__}: {exc}"
         return 0
     if n:
         log.info("graded %d prediction(s) and updated the model", n)
@@ -324,18 +343,36 @@ def build_dashboard() -> dict:
 
 # ---------------------------------------------------------------- scan job
 
+STALE_PRICE_MINUTES = 30
+
+
+def bad_prices(tech: dict) -> str | None:
+    """Why this scan's SPY prices can't be used for a prediction (None: they're fine). A prediction
+    from made-up or old prices would be graded and learned from like any other."""
+    if settings.demo_mode:
+        return None
+    if tech.get("data_source") == "demo":
+        return "Yahoo sent no SPY prices, so the scan only had sample ones. Run a full scan again in a few minutes"
+    age = market_data.price_age_minutes(settings.ticker)
+    if tech.get("data_source") == "cache" and age is not None and age > STALE_PRICE_MINUTES:
+        return f"the SPY download failed and the last prices are {age:.0f} minutes old. Run a full scan again in a few minutes"
+    return None
+
+
 def save_scan_results(brief: dict, tech: dict, day_forecast: dict | None = None) -> dict:
     """Save the brief and, if it's the first full scan of the trading day, its prediction and forecast."""
     storage.save("brief_latest", brief)
     storage.save(f"brief_{today_et().isoformat()}", brief)
     grade_predictions()
+    if bad_prices(tech):
+        return {"saved": False, "reason": bad_prices(tech)}
     return learning.record_prediction(brief, tech, learning.load_model(), forecast=day_forecast)
 
 
 async def make_day_forecast(brief: dict, tech: dict) -> dict | None:
     """The first full scan of a trading day predicts today's close (see forecast.py). Later scans don't:
     the day keeps the forecast made first, like its prediction."""
-    if not await asyncio.to_thread(learning.needs_forecast):
+    if bad_prices(tech) or not await asyncio.to_thread(learning.needs_forecast):
         return None
     model = learning.load_model()
     return await forecast.make(brief, tech, technical_summary(tech, model), calendar_service.events_on(today_et()),
@@ -466,11 +503,11 @@ async def _scan_work(trigger: str) -> None:
                 scan_state["history_kept_from"] = rec.get("scanned_at")
                 scan_state["checkpoint"] = bool(rec.get("checkpoint"))
                 scan_state["filled"] = rec.get("filled") or []  # chart scores the first scan was missing
-            asyncio.create_task(notify_after_scan(rec))  # phone notification, never holds up the scan
+            background(notify_after_scan(rec))  # phone notification, never holds up the scan
         scan_state.update(step=scan_state["total"] or 1, total=scan_state["total"] or 1,
                           message="Scan finished", status="done")
         if not settings.demo_mode:
-            asyncio.create_task(run_health_checks(tech, after_scan=True))
+            background(run_health_checks(tech, after_scan=True))
     except asyncio.CancelledError:
         log.info("full scan stopped by the user")
         scan_state.update(message="Scan stopped – nothing from it was saved", status="stopped")
@@ -480,7 +517,7 @@ async def _scan_work(trigger: str) -> None:
         scan_state["error"] = f"{type(exc).__name__}: {exc}"
         scan_state.update(message="Scan failed", status="failed")
         if not settings.demo_mode:
-            asyncio.create_task(run_health_checks(None, after_scan=True))
+            background(run_health_checks(None, after_scan=True))
     finally:
         for t in children:
             if not t.done():
@@ -516,6 +553,8 @@ async def notify_after_scan(rec: dict | None) -> bool:
     try:
         dash = await asyncio.to_thread(build_dashboard)
         first = bool(rec) and rec.get("saved") is not False and not rec.get("kept")  # the day's saved prediction
+        if dash["technicals"].get("data_source") == "demo":  # never send sample prices as if they were real
+            return False
         o, today = dash["overall"], today_et().isoformat()
         if not notify.should_send(cfg["notify_when"], first, o["score"], o["label"], today):
             return False
@@ -612,14 +651,14 @@ async def run_quick_update() -> None:
                 except asyncio.TimeoutError:
                     problems.append("calendar refresh timed out")
             await step("Grading past predictions", grade_predictions)
-            asyncio.create_task(send_final_grades())  # its AI explanation runs in the background
+            background(send_final_grades())  # its AI explanation runs in the background
             brief = latest_brief()
             if brief:
                 watch = await step("Checking headlines", news_watch.check, brief)
                 if watch and latest_brief() and latest_brief()["generated_at"] == brief["generated_at"]:
                     storage.save("news_watch", watch)
                 if watch:  # headlines out after today's prediction: known before the open, or during the session
-                    learning.log_later_news(watch)
+                    await step("Saving new headlines", learning.log_later_news, watch)
             await run_health_checks(tech)
     finally:
         quick_state.update(running=False, step="", last_run=datetime.now(ET).isoformat(),
@@ -679,7 +718,7 @@ async def run_health_checks(tech: dict | None, after_scan: bool = False, now: da
         if after_scan:
             results.update(health.check_news(news_sources.take_stats()))
             results.update(health.check_scan(scan_state, grade_state))
-        elif grade_state.get("error"):
+        else:
             results.update(health.check_scan(None, grade_state))
         changes = await asyncio.to_thread(health.record, results, now)
         await alert_health(changes)
@@ -704,6 +743,7 @@ async def alert_health(changes: dict) -> bool:
         return True
     except Exception as exc:
         log.warning("data health notification failed: %s", exc)
+        health.not_delivered(changes)
         return False
 
 
@@ -744,15 +784,30 @@ async def startup_tasks() -> None:
             await run_scan_job("start-up")
 
 
+async def keep_going(what: str, fn) -> None:
+    """One round of a background loop. An unexpected error is logged and the loop carries on: without
+    this, one bad moment would silently end the scheduled scans or grading until the next restart."""
+    try:
+        await fn()
+    except Exception:
+        log.exception("%s failed; trying again at the next round", what)
+
+
 async def quick_update_timer() -> None:
     """Quick update every N minutes (gear menu; 0 = off), checked every QUICK_TICK_SECONDS."""
     last = datetime.now(ET)
-    while True:
-        await asyncio.sleep(QUICK_TICK_SECONDS)
+
+    async def tick():
+        nonlocal last
         minutes = user_settings.get()["quick_update_minutes"]
         if minutes and (datetime.now(ET) - last).total_seconds() >= minutes * 60:
-            await run_quick_update()
-            last = datetime.now(ET)
+            try:
+                await run_quick_update()
+            finally:
+                last = datetime.now(ET)
+    while True:
+        await asyncio.sleep(QUICK_TICK_SECONDS)
+        await keep_going("the quick update", tick)
 
 
 def auto_scan_due(now: datetime, cfg: dict, last_run: datetime | None) -> bool:
@@ -854,9 +909,9 @@ async def _run_final_grade() -> int:
     try:
         await check_surprise_news()
         n = await asyncio.to_thread(grade_predictions, True)
-        grade_state.update(last_run=datetime.now(ET).isoformat(), graded=n, error=None)
+        grade_state.update(last_run=datetime.now(ET).isoformat(), graded=n)
         log.info("final grade at the close: %d prediction(s) graded", n)
-        asyncio.create_task(send_final_grades())  # the AI's explanation mustn't hold up a scan
+        background(send_final_grades())  # the AI's explanation mustn't hold up a scan
         return n
     except Exception as exc:
         log.exception("final grade failed")
@@ -869,14 +924,17 @@ async def final_grade_loop() -> None:
         if await asyncio.to_thread(learning.surprise_due):
             await check_surprise_news(final_check=False)
             await asyncio.to_thread(grade_predictions)
-        asyncio.create_task(send_final_grades())  # a grade saved while the program was off is still sent
+        background(send_final_grades())  # a grade saved while the program was off is still sent
     except Exception:
         log.exception("late-news check at start-up failed")
-    while True:
+
+    async def tick():
         now = datetime.now(ET)
         if final_grade_due(now, grade_state.get("day")):
             grade_state["day"] = now.date()
             await run_final_grade()
+    while True:
+        await keep_going("the final grade", tick)
         await asyncio.sleep(60)
 
 
@@ -887,7 +945,7 @@ async def auto_scan_loop() -> None:
     """Run the scheduled full scan: once each trading day at the scheduled time, then (Settings,
     "Repeat the full scan") every N minutes until the close. A scan that just ran (by hand or at
     start-up) counts, so scans don't pile up."""
-    while True:
+    async def tick():
         now = datetime.now(ET)
         cfg = user_settings.get()
         if auto_scan_due(now, cfg, auto_state["last_run"]):
@@ -904,13 +962,15 @@ async def auto_scan_loop() -> None:
             else:
                 log.info("scheduled full scan starting")
                 await run_scan_job("auto")
+    while True:
+        await keep_going("the scheduled scan", tick)
         await asyncio.sleep(60)
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     log.info("SPY Options Desk version %s", APP_VERSION)
-    tasks = [asyncio.create_task(startup_tasks()), asyncio.create_task(quick_update_timer())]
+    tasks = [asyncio.create_task(keep_going("the start-up check", startup_tasks)), asyncio.create_task(quick_update_timer())]
     if not settings.demo_mode:
         tasks.append(asyncio.create_task(auto_scan_loop()))
         tasks.append(asyncio.create_task(final_grade_loop()))
@@ -922,6 +982,17 @@ async def lifespan(_: FastAPI):
 # ---------------------------------------------------------------- routes
 
 app = FastAPI(title="SPY Options Desk", lifespan=lifespan)
+
+
+@app.middleware("http")
+async def same_site_only(request, call_next):
+    """Changes only from the app's own page. Any website open in the browser can send requests to
+    localhost; without this one could start scans or reset the learning."""
+    origin = request.headers.get("origin")
+    if request.method not in ("GET", "HEAD", "OPTIONS") and origin is not None \
+            and urlsplit(origin).netloc != request.headers.get("host"):
+        return JSONResponse({"detail": "requests from other websites aren't allowed"}, status_code=403)
+    return await call_next(request)
 
 
 @app.middleware("http")
@@ -954,7 +1025,7 @@ async def spy_intraday(span: str = "1d"):
 async def start_scan():
     if scan_state["running"]:
         raise HTTPException(409, "a scan is already running")
-    asyncio.create_task(run_scan_job())
+    background(run_scan_job())
     return {"started": True}
 
 
@@ -990,7 +1061,7 @@ async def calendar_refresh():
         raise HTTPException(400, "calendar refresh is disabled in demo mode")
     if calendar_state["running"]:
         raise HTTPException(409, "calendar refresh already running")
-    asyncio.create_task(run_calendar_job(force_earnings=True))
+    background(run_calendar_job(force_earnings=True))
     return {"started": True}
 
 
@@ -998,7 +1069,7 @@ async def calendar_refresh():
 async def quick_update():
     if quick_state["running"]:
         raise HTTPException(409, "a quick update is already running")
-    asyncio.create_task(run_quick_update())
+    background(run_quick_update())
     return {"started": True}
 
 
@@ -1142,7 +1213,7 @@ async def delete_prediction(target_date: str):
 async def learning_reset():
     if settings.demo_mode:
         raise HTTPException(400, "learning reset is disabled in demo mode")
-    return learning.reset()
+    return await asyncio.to_thread(learning.reset)
 
 
 app.mount("/static", StaticFiles(directory=FRONTEND_DIR), name="static")

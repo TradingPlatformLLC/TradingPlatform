@@ -9,6 +9,10 @@ from datetime import date, timedelta
 FOMC_DECISION_DAYS = {
     2026: ["2026-01-28", "2026-03-18", "2026-04-29", "2026-06-17",
            "2026-07-29", "2026-09-16", "2026-10-28", "2026-12-09"],
+    # The Fed's revised tentative schedule of November 12, 2026: October 26-27 is a strategy meeting
+    # without a rate decision, and the last decision of the year moved from December to November.
+    2027: ["2027-01-27", "2027-03-17", "2027-04-28", "2027-06-09",
+           "2027-07-28", "2027-09-15", "2027-11-17"],
 }
 
 
@@ -109,6 +113,10 @@ def computed_events(start: date, end: date) -> list[dict]:
         xmas_eve = date(year, 12, 24)
         if is_trading_day(xmas_eve):
             events.append(_ev(xmas_eve, "Early close 1:00 PM ET (Christmas Eve)", "holiday", "medium",
+                              "Low volume session."))
+        july3 = date(year, 7, 3)
+        if early_close(july3):
+            events.append(_ev(july3, "Early close 1:00 PM ET (day before Independence Day)", "holiday", "medium",
                               "Low volume session."))
         for month in range(1, 13):
             d = monthly_opex(year, month)

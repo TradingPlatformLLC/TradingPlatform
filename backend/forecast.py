@@ -64,10 +64,21 @@ SYSTEM = (
 # ---------------------------------------------------------------- numbers
 
 def prev_close(tech: dict) -> float | None:
+    """The close before today. (Working it back from today's % change is only a fallback: with no
+    pre-market price yet, that % is still yesterday's move.)"""
+    if tech.get("prev_close"):
+        return round(float(tech["prev_close"]), 2)
     p, ch = tech.get("price"), tech.get("change_pct")
     if not p or ch is None:
         return None
     return round(p / (1 + ch / 100), 2)
+
+
+def move_so_far(tech: dict) -> float:
+    """SPY's % change from yesterday's close to the price at the scan (0 when there's no newer price)."""
+    if tech.get("prev_close") and tech.get("price"):
+        return round((tech["price"] / tech["prev_close"] - 1) * 100, 2)
+    return float(tech.get("change_pct") or 0.0)
 
 
 def expected_move_pct(tech: dict) -> float:
@@ -148,6 +159,7 @@ def build_prompt(brief: dict, tech: dict, technical_summary: str, events: list[d
 
     prev = prev_close(tech)
     em = expected_move_pct(tech)
+    moved = move_so_far(tech)
     cats = "\n".join(
         f"- {c['name']}: quiet today (nothing scheduled, nothing new; not counted)" if c.get("quiet") else
         f"- {c['name']}: {c['score']:+.0f} (confidence {c['confidence']:.1f})"
@@ -164,12 +176,12 @@ def build_prompt(brief: dict, tech: dict, technical_summary: str, events: list[d
             stats.append(f"{r['name']} has been {r['verdict']} ({r['hit_rate']}% of {r['sides']} calls right)")
     return (
         f"Now: {now:%A %B %d, %Y %I:%M %p} ET. Predict where SPY closes TODAY.\n"
-        f"Yesterday's close: {prev}. SPY now: {tech['price']} ({tech['change_pct']:+.2f}% vs yesterday's close"
+        f"Yesterday's close: {prev}. SPY now: {tech['price']} ({moved:+.2f}% vs yesterday's close"
         f"{' – pre-market price' if tech.get('provisional') else ''}).\n"
         f"Normal daily move (VIX-implied, 1 expected move): ±{em:.2f}% = ±${prev * em / 100 if prev else 0:.2f}.\n\n"
         f"## Learned day score: {overall:+.0f} ({scoring.label_for(overall)}); news {news:+.0f}. The score is about "
-        f"the move still to come from here; with the {tech['change_pct']:+.2f}% already made, it alone points to "
-        f"about {formula_pct(overall, em, tech['change_pct'], session_left(now)):+.2f}% from yesterday's close.\n\n"
+        f"the move still to come from here; with the {moved:+.2f}% already made, it alone points to "
+        f"about {formula_pct(overall, em, moved, session_left(now)):+.2f}% from yesterday's close.\n\n"
         f"## News categories (scored this morning)\n{cats}\n\n"
         f"## Daily briefing\n{brief.get('summary', '')[:2500]}\n\n"
         f"## Charts, volatility and the options market\n{technical_summary}\n\n"
@@ -217,7 +229,7 @@ async def make(brief: dict, tech: dict, technical_summary: str, events: list[dic
     overall = scoring.overall_score(news, tech_mix, b["news"], b["technicals"])
     ai = await ai_forecast(build_prompt(brief, tech, technical_summary, events, overall, news, model, history, now),
                            prev, em)
-    out = combine(ai, formula_pct(overall, em, float(tech.get("change_pct") or 0.0), session_left(now)), prev, em, model)
+    out = combine(ai, formula_pct(overall, em, move_so_far(tech), session_left(now)), prev, em, model)
     out.update(made_at=now.isoformat(), spy_at_forecast=tech["price"], day_score=overall, ai_ok=ai is not None)
     return out
 

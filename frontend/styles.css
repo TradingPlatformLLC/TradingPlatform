@@ -525,3 +525,11 @@ table.kv.timeline td.num { text-align: right; white-space: nowrap; font-variant-
 .health-report { white-space: pre-wrap; font-size: 11px; background: var(--surface-2); padding: 8px; border-radius: 6px; }
 .set-buttons .btn { white-space: nowrap; }
 .review-text { margin: 4px 0; line-height: 1.5; }
+/* Narrow windows: the tabs wrap, wide tables scroll inside their card, the calendar's days share the width. */
+@media (max-width: 800px) {
+  .topbar, .tabs, .cal-head, .cal-legend { flex-wrap: wrap; }
+  .cal-grid { grid-template-columns: repeat(7, minmax(0, 1fr)); }
+  .cal-cell { min-width: 0; overflow: hidden; padding: 4px; }
+  .cal-dow { overflow: hidden; padding: 4px 2px; }
+  #predTable, #tab-learning table { display: block; overflow-x: auto; }
+}

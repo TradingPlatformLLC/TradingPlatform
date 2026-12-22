@@ -215,8 +215,8 @@ async def _score_category(cat: Category, now: datetime, sem: asyncio.Semaphore, 
                           f"Nothing in this category is scheduled today and no headlines came out in the last "
                           f"{catalyst_schedule.FRESH_HOURS} hours, so it was skipped (no AI call) and left out "
                           f"of the news score.{nxt}", **sched)
-        sources = [s for s in sources if s["published"] and s["published"] >= (now - timedelta(
-            hours=catalyst_schedule.FRESH_HOURS)).isoformat()]
+        cutoff = now - timedelta(hours=catalyst_schedule.FRESH_HOURS)
+        sources = [s for s in sources if s["published"] and datetime.fromisoformat(s["published"]) >= cutoff]
         calendar_txt = (f"{OFF_DAY_RULES}\n"
                         + (f"Minor scheduled items today:\n{catalyst_schedule.event_lines(plan['minor'], now)}\n" if plan["minor"] else "")
                         + (f"Next scheduled releases:\n{catalyst_schedule.event_lines(plan['upcoming'], now)}\n" if plan["upcoming"] else "")
@@ -306,7 +306,8 @@ async def run_scan(context, progress=None, schedule=None, prev: dict | None = No
             if progress:
                 progress(done, total, f"No new news, kept: {r['name']}" if r.get("carried") else f"Scored: {r['name']}")
         await warm
-    except asyncio.CancelledError:  # the scan was stopped: stop the AI calls still running, too
+        _check_scored(results.values())
+    except BaseException:  # stopped, or failed: stop the AI calls still running, too
         for t in tasks + [warm] + ([sched_task] if sched_task else []):
             t.cancel()
         if asyncio.iscoroutine(context):
@@ -348,7 +349,11 @@ async def run_scan(context, progress=None, schedule=None, prev: dict | None = No
     if progress:
         progress(done, total, "Writing the daily summary")
     t0 = time.monotonic()
-    s = await llm.structured(SYSTEM_SUMMARY, prompt, DailySummary)
+    try:
+        s = await llm.structured(SYSTEM_SUMMARY, prompt, DailySummary)
+    except Exception:  # the scores are what the day's prediction needs: don't lose them over the write-up
+        log.exception("writing the daily summary failed; using the categories' own headlines")
+        s = _plain_summary(categories_out)
     timing["summary_s"] = time.monotonic() - t0
     st = llm.stats
     timing.update(ai_calls=st["calls"], ai_s=round(st["seconds"], 1), load_s=round(st["load_seconds"], 1),
@@ -371,6 +376,24 @@ async def run_scan(context, progress=None, schedule=None, prev: dict | None = No
                          "carried": [c["key"] for c in categories_out if c.get("carried")],
                          "rescored": [c["key"] for c in categories_out if not c.get("carried")]} if prev else None),
     }
+
+
+def _check_scored(categories) -> None:
+    """Stop the scan when the AI failed on half or more of the categories it had to score (Ollama
+    crashed or ran out of memory): a score built from the rest would look like a quiet day."""
+    asked = [c for c in categories if not c.get("quiet") and not c.get("carried")
+             and c.get("headline") != "No recent headlines found"]
+    failed = [c for c in asked if c.get("headline") == "Scoring failed"]
+    if len(failed) >= 2 and len(failed) * 2 >= len(asked):
+        raise RuntimeError(f"the AI failed on {len(failed)} of {len(asked)} categories. {failed[0]['rationale']}")
+
+
+def _plain_summary(categories: list[dict]) -> DailySummary:
+    """The briefing without the AI: the strongest categories' headlines."""
+    top = sorted((c for c in categories if not c.get("quiet") and c["score"]), key=lambda c: -abs(c["score"]))[:5]
+    return DailySummary(
+        summary="The AI couldn't write today's summary, so this lists the strongest categories. The scores are complete.",
+        key_takeaways=[f"{c['name']} {c['score']:+d}: {c['headline']}" for c in top], watch_today=[], risks=[])
 
 
 def _summary_block(c: dict) -> str:

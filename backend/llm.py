@@ -49,6 +49,7 @@ async def check_ready() -> None:
 
 
 _think_supported = True  # flipped off if the model rejects the think setting
+_no_think_model: str | None = None  # the model that rejected it (another one picked in Settings may take it)
 
 # Timing of the model calls since the last reset_stats(), so a scan can say where its time went.
 stats = {"calls": 0, "seconds": 0.0, "tokens": 0, "gen_seconds": 0.0, "load_seconds": 0.0}
@@ -94,7 +95,8 @@ async def warm_up() -> None:
 
 def _think_value():
     """Thinking on/off from the gear menu (default: OLLAMA_THINK). OLLAMA_THINK=auto leaves it to the model."""
-    if not _think_supported or settings.ollama_think not in {"on", "off", "true", "false"}:
+    rejected = not _think_supported and _no_think_model in (None, model_name())
+    if rejected or settings.ollama_think not in {"on", "off", "true", "false"}:
         return None
     from . import user_settings
 
@@ -132,7 +134,7 @@ async def _collect(stream, budget: int | None) -> SimpleNamespace:
 
 
 async def _chat(messages: list[dict], schema: dict, allow_think: bool = True):
-    global _think_supported
+    global _think_supported, _no_think_model
     from ollama import ResponseError
 
     kwargs = dict(model=model_name(), messages=messages, format=schema, stream=True,
@@ -158,6 +160,7 @@ async def _chat(messages: list[dict], schema: dict, allow_think: bool = True):
         # This model doesn't support the thinking switch: remember that and call it plainly.
         log.info("model %s does not accept the think setting; continuing without it", model_name())
         _think_supported = False
+        _no_think_model = kwargs["model"]
         return await call()
 
 
