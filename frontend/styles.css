@@ -524,3 +524,4 @@ table.kv.timeline td.num { text-align: right; white-space: nowrap; font-variant-
 .health-log li { margin: 4px 0; }
 .health-report { white-space: pre-wrap; font-size: 11px; background: var(--surface-2); padding: 8px; border-radius: 6px; }
 .set-buttons .btn { white-space: nowrap; }
+.review-text { margin: 4px 0; line-height: 1.5; }
