@@ -40,9 +40,9 @@ ET = ZoneInfo("America/New_York")
 
 TOPIC_RE = re.compile(r"^[A-Za-z0-9_-]{6,64}$")
 WHEN = {
-    "first": "After the morning scan (the day's first full scan)",
+    "every": "After every full scan, with its new prediction",
+    "first": "After the morning scan only (the day's first full scan)",
     "changes": "Morning scan, plus later scans when the score moves 20+ points",
-    "every": "After every full scan",
 }
 BIG_CHANGE = 20
 STATE_KEY = "notify_state"
@@ -153,6 +153,20 @@ def range_line(straddle: dict | None, now: datetime, spot: float | None = None,
             f"(±${move:.2f}, ±{move / spot * 100:.2f}%, VIX estimate)")
 
 
+def _forecast_text(fc: dict) -> str:
+    rng = fc.get("range") or []
+    return (f"{ARROW.get(fc.get('direction'), '')} {fc['change_pct']:+.2f}% → {fc['close']:.2f}"
+            + (f" ({rng[0]:.2f}–{rng[1]:.2f})" if len(rng) == 2 else "")
+            + (f" · {fc['prob_up']}% chance up" if fc.get("prob_up") is not None else ""))
+
+
+def _made(fc: dict, tz: ZoneInfo) -> str:
+    """' (7:52 AM)': when a forecast was made, in the chosen time zone."""
+    if not fc.get("made_at"):
+        return ""
+    return f" ({datetime.fromisoformat(fc['made_at']).astimezone(tz).strftime('%I:%M %p').lstrip('0')})"
+
+
 def compose(dash: dict, tz_name: str = "America/New_York", label: str = "Morning scan",
             now: datetime | None = None) -> tuple[str, str, str]:
     """(title, message, tags) from the dashboard data after a scan."""
@@ -179,11 +193,12 @@ def compose(dash: dict, tz_name: str = "America/New_York", label: str = "Morning
     lines.append(f"Day score {_signed(o['score'])} {o['label']} · News {_signed(o['news_score'])} · "
                  f"Charts {_signed(o['technical_score'])}" + (f" · {align}" if align else ""))
     fc = (dash.get("saved_prediction") or {}).get("forecast")
+    new = dash.get("new_forecast")
     if fc and fc.get("close"):
-        rng = fc.get("range") or []
-        lines.append(f"Today's close forecast: {ARROW.get(fc.get('direction'), '')} {fc['change_pct']:+.2f}% → {fc['close']:.2f}"
-                     + (f" ({rng[0]:.2f}–{rng[1]:.2f})" if len(rng) == 2 else "")
-                     + (f" · {fc['prob_up']}% chance up" if fc.get("prob_up") is not None else ""))
+        name = f"Original forecast{_made(fc, tz)}" if new else "Today's close forecast"
+        lines.append(f"{name}: {_forecast_text(fc)}")
+    if new and new.get("close"):
+        lines.append(f"New prediction{_made(new, tz)}: {_forecast_text(new)}")
     if bias.get("bias"):
         lines.append(f"Options: {bias['bias']} – {bias.get('idea', '')}")
     for c in (bias.get("cautions") or [])[:2]:

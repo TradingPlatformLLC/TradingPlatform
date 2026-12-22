@@ -99,9 +99,6 @@ def test_saved_with_the_prediction_and_graded_at_the_close():
     learning.record_prediction({"categories": [{"key": "earnings", "score": 40, "confidence": 0.8}]},
                                {"score": 0.0, "price": 600.0, "indicators": {"vix": 15.87}}, learning.load_model(),
                                now=datetime(2026, 12, 15, 8, 45, tzinfo=ET), forecast=fc_record(0.6))
-    assert not learning.needs_forecast(datetime(2026, 12, 15, 9, 30, tzinfo=ET))   # today already has one
-    assert learning.needs_forecast(datetime(2026, 12, 16, 8, 45, tzinfo=ET))
-    assert not learning.needs_forecast(datetime(2026, 12, 15, 17, 0, tzinfo=ET))   # after the close
     spy = pd.DataFrame({"Open": [600, 601], "High": [600, 605], "Low": [600, 600], "Close": [600.0, 604.2],
                         "Volume": [1, 1]}, index=pd.to_datetime(["2026-12-14", "2026-12-15"]))
     learning.update(spy, data_is_real=True, now=datetime(2026, 12, 15, 16, 20, tzinfo=ET))

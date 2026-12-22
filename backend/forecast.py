@@ -1,4 +1,7 @@
-"""The day's forecast: where SPY will close today, made by the first full scan of the day.
+"""The day's forecast: where SPY will close today.
+
+Every full scan before the close makes one. The day's first is the original: saved in Score History, graded
+and learned from. A later scan's is only shown below it (dashboard) and sent to the phone.
 
 The day score (-100..+100) says how bullish or bearish the inputs read. The forecast turns everything
 into an actual prediction of the end of the day:
@@ -117,7 +120,7 @@ def blend_of(model: dict) -> float:
     return float((model.get("forecast_blend") or {}).get("ai", BLEND_START))
 
 
-def combine(ai: dict | None, formula: float, prev: float, em: float, model: dict) -> dict:
+def combine(ai: dict | None, formula: float, prev: float, em: float, model: dict, left: float = 1.0) -> dict:
     """The saved forecast: the AI's and the formula's % change blended with the learned weight."""
     w = blend_of(model) if ai else 0.0
     ai_pct = ai["change_pct"] if ai else None
@@ -126,7 +129,8 @@ def combine(ai: dict | None, formula: float, prev: float, em: float, model: dict
     close = round(prev * (1 + pct / 100), 2)
     lo, hi = (ai["close_low"], ai["close_high"]) if ai else (None, None)
     if not lo or not hi or not (lo <= close <= hi) or hi - lo > prev * 4 * em / 100:
-        half = prev * 0.6 * em / 100  # about the middle 55% of normal days
+        # about the middle 55% of normal days, narrower as less of the session is left
+        half = prev * 0.6 * em / 100 * math.sqrt(max(left, 0.05))
         lo, hi = close - half, close + half
     return {"change_pct": pct, "close": close, "range": [round(lo, 2), round(hi, 2)],
             "direction": direction_of(pct, em), "prob_up": ai["prob_up"] if ai else None,
@@ -178,11 +182,14 @@ def build_prompt(brief: dict, tech: dict, technical_summary: str, events: list[d
         f"Now: {now:%A %B %d, %Y %I:%M %p} ET. Predict where SPY closes TODAY.\n"
         f"Yesterday's close: {prev}. SPY now: {tech['price']} ({moved:+.2f}% vs yesterday's close"
         f"{' – pre-market price' if tech.get('provisional') else ''}).\n"
+        + (f"The session is under way: {session_left(now) * 100:.0f}% of it is left, so what matters is the move still "
+           f"to come from SPY's price now, and the closing range should be narrower than before the open.\n"
+           if session_left(now) < 1 else "") +
         f"Normal daily move (VIX-implied, 1 expected move): ±{em:.2f}% = ±${prev * em / 100 if prev else 0:.2f}.\n\n"
         f"## Learned day score: {overall:+.0f} ({scoring.label_for(overall)}); news {news:+.0f}. The score is about "
         f"the move still to come from here; with the {moved:+.2f}% already made, it alone points to "
         f"about {formula_pct(overall, em, moved, session_left(now)):+.2f}% from yesterday's close.\n\n"
-        f"## News categories (scored this morning)\n{cats}\n\n"
+        f"## News categories (from the scan that just ran)\n{cats}\n\n"
         f"## Daily briefing\n{brief.get('summary', '')[:2500]}\n\n"
         f"## Charts, volatility and the options market\n{technical_summary}\n\n"
         f"## Today's events\n{ev}\n\n"
@@ -213,7 +220,7 @@ async def ai_forecast(prompt: str, prev: float, em: float) -> dict | None:
 
 async def make(brief: dict, tech: dict, technical_summary: str, events: list[dict], model: dict,
                history: list[dict], now: datetime | None = None) -> dict | None:
-    """The day's forecast for the first full scan of the day (None if SPY's price isn't known)."""
+    """A full scan's forecast of today's close (None if SPY's price isn't known)."""
     from .learning import chart_scores, mixed_tech
 
     now = now or datetime.now(ET)
@@ -229,7 +236,8 @@ async def make(brief: dict, tech: dict, technical_summary: str, events: list[dic
     overall = scoring.overall_score(news, tech_mix, b["news"], b["technicals"])
     ai = await ai_forecast(build_prompt(brief, tech, technical_summary, events, overall, news, model, history, now),
                            prev, em)
-    out = combine(ai, formula_pct(overall, em, move_so_far(tech), session_left(now)), prev, em, model)
+    out = combine(ai, formula_pct(overall, em, move_so_far(tech), session_left(now)), prev, em, model,
+                  session_left(now))
     out.update(made_at=now.isoformat(), spy_at_forecast=tech["price"], day_score=overall, ai_ok=ai is not None)
     return out
 

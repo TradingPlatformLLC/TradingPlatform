@@ -533,3 +533,4 @@ table.kv.timeline td.num { text-align: right; white-space: nowrap; font-variant-
   .cal-dow { overflow: hidden; padding: 4px 2px; }
   #predTable, #tab-learning table { display: block; overflow-x: auto; }
 }
+.new-forecast { margin-top: 10px; padding: 8px 10px; border-left: 3px solid var(--accent); background: var(--surface-2); border-radius: 6px; }
