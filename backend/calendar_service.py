@@ -29,6 +29,7 @@ ET = ZoneInfo("America/New_York")
 
 EARNINGS_TICKERS = list(TOP_HOLDINGS)  # SPY's 50 biggest holdings (spy_holdings.py)
 EARNINGS_REFRESH_HOURS = 20  # earnings dates and times are re-read about once a day, in the background
+KEEP_DAYS = 120  # fetched events older than this are dropped from the stored calendar
 ECON_FEED = "https://nfs.faireconomy.media/ff_calendar_thisweek.json"
 
 _INFLATION = ("cpi", "ppi", "pce", "inflation", "price index")
@@ -85,7 +86,10 @@ def parse_econ_feed(rows: list[dict]) -> list[dict]:
 def fetch_econ_week() -> list[dict]:
     req = urllib.request.Request(ECON_FEED, headers={"User-Agent": "spy-options-desk/1.0"})
     with urllib.request.urlopen(req, timeout=15) as resp:
-        return parse_econ_feed(json.loads(resp.read()))
+        events = parse_econ_feed(json.loads(resp.read()))
+    if not events:  # every week has US releases: an empty answer or a changed format, not a quiet week
+        raise RuntimeError("the feed had no US releases in it (format change?)")
+    return events
 
 
 def _earnings_dates(cal) -> list:
@@ -187,8 +191,9 @@ def fetch_earnings(tickers: list[str] | None = None) -> list[dict]:
             continue
         if e:
             out.append(e)
-    if failed and not out:
-        raise RuntimeError(f"no earnings dates could be read ({failed} lookups failed)")
+    total = len(tickers or EARNINGS_TICKERS)
+    if failed and (not out or failed > total / 2):  # keep the dates we had rather than lose these companies'
+        raise RuntimeError(f"{failed} of {total} earnings lookups failed")
     return out
 
 
@@ -270,7 +275,10 @@ async def refresh(days: int = 45, with_earnings: bool | None = None) -> dict:
     week = week_of(now.date())
     old = stored.get("fetched_events", [])
     # keep previously fetched economic events (the feed only covers the current week)
-    kept = [e for e in old if e.get("source") != "econ-feed" or not (econ_ok and week[0] <= e["date"] <= week[1])]
+    oldest = (now.date() - timedelta(days=KEEP_DAYS)).isoformat()
+    fresh = {(e["title"], e["date"], e["time_et"]) for e in econ}
+    kept = [e for e in old if e["date"] >= oldest and (e["title"], e["date"], e.get("time_et")) not in fresh]
+    kept = [e for e in kept if e.get("source") != "econ-feed" or not (econ_ok and week[0] <= e["date"] <= week[1])]
     base = {**stored, "fetched_events": kept + econ}
     if with_earnings:
         base = _merge_earnings(base, earnings, earn_err, now)

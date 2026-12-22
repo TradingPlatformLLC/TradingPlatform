@@ -1,6 +1,8 @@
 "use strict";
 
 const $ = (id) => document.getElementById(id);
+// Links come from news feeds: only ordinary web addresses are ever made clickable.
+const safeUrl = (u) => (/^https?:\/\//i.test(u || "") ? esc(u) : "#");
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) =>
   ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const fmt = (n, d = 1) => (n === null || n === undefined || Number.isNaN(n) ? "–" : Number(n).toFixed(d));
@@ -430,7 +432,7 @@ function renderNewsWatch(d) {
 function newHeadlinesHtml(key) {
   const c = state.dash?.news_watch?.categories?.[key];
   if (!c?.count) return "";
-  const links = c.items.map((i) => `<a href="${esc(i.url)}" target="_blank" rel="noopener noreferrer">${esc(i.title)}
+  const links = c.items.map((i) => `<a href="${safeUrl(i.url)}" target="_blank" rel="noopener noreferrer">${esc(i.title)}
     <span class="when">· ${esc(i.source)} · ${esc(ago(i.published))}</span></a>`).join("");
   return `<h4>New since the last full scan (${c.count})</h4><div class="links">${links}</div>
     ${c.count > c.items.length ? `<p class="muted small">Showing the newest ${c.items.length}.</p>` : ""}
@@ -489,7 +491,7 @@ function resultHtml(e) {
   return `<h4>Result</h4><div class="numbers result-box">${resultChip(e)} ${esc(resultLine(e))}</div>
     ${r.summary ? `<p>${esc(r.summary)}</p>` : ""}
     <p class="muted small">Source: ${esc(r.source || "")}${r.found_at ? `, found ${esc(fmtDateTime(r.found_at))}` : ""}.
-      ${(r.headlines || []).map((h) => h.url ? `<a href="${esc(h.url)}" target="_blank" rel="noopener noreferrer">${esc(h.title)}</a>` : esc(h.title)).join(" · ")}</p>`;
+      ${(r.headlines || []).map((h) => h.url ? `<a href="${safeUrl(h.url)}" target="_blank" rel="noopener noreferrer">${esc(h.title)}</a>` : esc(h.title)).join(" · ")}</p>`;
 }
 
 function renderEvents(el, events, withDate, empty) {
@@ -556,7 +558,7 @@ function modeHtml(c) {
 }
 
 function openCategory(c, anchor) {
-  const srcs = (c.sources || []).map((s) => `<a href="${esc(s.url)}" target="_blank" rel="noopener noreferrer">${esc(s.title)}</a>`).join("");
+  const srcs = (c.sources || []).map((s) => `<a href="${safeUrl(s.url)}" target="_blank" rel="noopener noreferrer">${esc(s.title)}</a>`).join("");
   $("modalBody").innerHTML = `
     <div class="meta"><span>${esc(c.quiet ? "Quiet – not counted" : labelFor(c.score))}</span>${c.quiet ? "" : `<span>· Confidence ${Math.round(c.confidence * 100)}%</span>`}</div>
     <h3 id="modalTitle">${esc(c.name)} <span class="${c.quiet ? "muted" : tone(c.score) + "-text"}">${c.quiet ? "quiet" : signed(c.score)}</span></h3>
@@ -1053,7 +1055,7 @@ function relatedNews(e) {
   return `<h4>From your latest scan (${esc(scanned)})</h4>
     <div>${esc(cat.name)}: <strong class="${tone(cat.score)}-text">${signed(cat.score)}</strong> – ${esc(cat.headline)}</div>
     ${items.length ? `<ul class="related">${items.slice(0, 5).map((s) =>
-      `<li><a href="${esc(s.url)}" target="_blank" rel="noopener noreferrer">${esc(s.title)}</a></li>`).join("")}</ul>`
+      `<li><a href="${safeUrl(s.url)}" target="_blank" rel="noopener noreferrer">${esc(s.title)}</a></li>`).join("")}</ul>`
       : `<div class="muted small">No headlines about this in the latest scan.</div>`}
     ${!specific && items.length ? `<div class="muted small">General ${esc(cat.name.toLowerCase())} headlines – none mention this event directly.</div>` : ""}`;
 }
@@ -1072,7 +1074,7 @@ function openEvent(e, anchor) {
     ${relatedNews(e)}
     <h4>Links</h4>
     <div class="links">${(e.links || []).map((l) =>
-      `<a href="${esc(l.url)}" target="_blank" rel="noopener noreferrer">${esc(l.title)}</a>`).join("")}</div>`;
+      `<a href="${safeUrl(l.url)}" target="_blank" rel="noopener noreferrer">${esc(l.title)}</a>`).join("")}</div>`;
   showModal(anchor);
 }
 
@@ -2028,7 +2030,7 @@ $("modalBody").addEventListener("click", async (ev) => {
     const name = r.url.split("/").pop();
     notifyNote(`Test sent ✓ – ntfy received it. Not on your phone? In the ntfy app the subscription must be exactly
       <b>${esc(name)}</b> (capitals count), and notifications for ntfy must be allowed in the phone's settings.
-      You can also open <a href="${esc(r.url)}" target="_blank" rel="noopener noreferrer">${esc(r.url)}</a> on the phone: the test shows there too.`, "bull");
+      You can also open <a href="${safeUrl(r.url)}" target="_blank" rel="noopener noreferrer">${esc(r.url)}</a> on the phone: the test shows there too.`, "bull");
   } catch (e) {
     notifyNote(esc(e.message), "bear");
   } finally { b.disabled = false; }

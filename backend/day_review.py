@@ -99,7 +99,7 @@ def facts(rec: dict) -> dict:
         "close": r.get("close", oc.get("close")), "actual_pct": actual, "actual_dir": r.get("actual_direction"),
         "forecast_hit": r.get("direction_hit"), "in_range": r.get("in_range"), "miss_pct": r.get("miss_pct"),
         "score_hit": oc.get("direction_hit"), "actual_score": oc.get("judged_score", oc.get("actual_score")),
-        "horizon": oc.get("horizon"),
+        "horizon": oc.get("horizon") or rec.get("horizon"),
         "known_pct": a.get("known_pct"), "after_pct": a.get("return_pct"),
         "right": [(_input_name(k), g["score"]) for k, g in right],
         "wrong": [(_input_name(k), g["score"]) for k, g in wrong],
@@ -121,9 +121,13 @@ def rule_text(f: dict, ok: bool | None) -> str:
     move = "rose" if f["actual_pct"] > 0 else "fell" if f["actual_pct"] < 0 else "was unchanged"
     out = []
     call = f["guess_dir"] or ("up" if (f["score"] or 0) > 0 else "down" if (f["score"] or 0) < 0 else "flat")
-    if f["actual_dir"] == "flat" and call != "flat":
-        out.append(f"SPY barely moved ({_pct(f['actual_pct'])}), too little to reward a {call} call.")
-    if ok and f["right"]:
+    if ok is False and call == "flat":
+        out.append(f"The call was for a flat day, but SPY {move} {abs(f['actual_pct']):.2f}%.")
+        if f["right"]:
+            out.append(f"{_list(f['right'])} pointed the right way.")
+    elif ok is False and f["actual_dir"] == "flat":
+        out.append(f"SPY barely moved ({_pct(f['actual_pct'])}) and ended just on the wrong side of the {call} call.")
+    elif ok and f["right"]:
         out.append(f"The {call} call was backed by {_list(f['right'])}, and SPY {move} {abs(f['actual_pct']):.2f}%.")
     elif ok is False and f["wrong"]:
         out.append(f"The {call} call leaned on {_list(f['wrong'])}, but SPY {move} {abs(f['actual_pct']):.2f}%.")

@@ -128,7 +128,8 @@ def check_market(t: dict | None, now: datetime) -> dict[str, tuple[bool | None, 
 
     p = t.get("positioning")
     if not p or not p.get("regime"):
-        out["positioning"] = (False, "the option chain gave no usable open interest")
+        out["positioning"] = (False, "the option chain gave no usable open interest") if sess == "open" \
+            else (None, "no open interest right now; checked during the session")
     elif not p.get("strikes") or (p.get("pcr_oi") or 0) <= 0:
         out["positioning"] = (False, "option chain parsed but open interest looks empty")
     else:
@@ -155,13 +156,16 @@ def check_market(t: dict | None, now: datetime) -> dict[str, tuple[bool | None, 
 
 def check_calendar(cov: dict, events: list[dict], earnings_error: str | None, now: datetime) -> dict:
     out = {}
-    week = [e for e in events if e.get("source") == "econ-feed"]
+    from .calendar_service import week_of
+
+    first, last = week_of(now.date())
+    week = [e for e in events if e.get("source") == "econ-feed" and first <= e["date"] <= last]
     if not cov.get("econ_ok"):
         out["econ_calendar"] = (False, "; ".join(p for p in cov.get("problems") or [] if "economic" in p) or "not current")
     elif now.weekday() < 5 and not week:
         out["econ_calendar"] = (False, "this week's feed parsed to zero releases (format change?)")
     else:
-        out["econ_calendar"] = (True, f"{len(week)} releases known")
+        out["econ_calendar"] = (True, f"{len(week)} releases this week")
     upcoming = [e for e in events if e.get("source") == "yfinance" and e["date"] >= now.date().isoformat()]
     if earnings_error:
         out["earnings"] = (False, f"last lookup failed: {earnings_error}")
@@ -223,8 +227,9 @@ def record(results: dict[str, tuple[bool | None, str]], now: datetime | None = N
         if ok:
             if c.get("alerted"):
                 out["fixed"].append(key)
+            if c.get("logged") or c.get("alerted"):
                 log_.append({"at": now.isoformat(), "key": key, "event": "fixed", "detail": detail})
-            c.update(status="ok", last_ok=now.isoformat(), bad_count=0, first_bad=None, alerted=False, last_alert=None)
+            c.update(status="ok", last_ok=now.isoformat(), bad_count=0, first_bad=None, alerted=False, logged=False, last_alert=None)
             continue
         c["bad_count"] = c.get("bad_count", 0) + 1
         c["first_bad"] = c.get("first_bad") or now.isoformat()
@@ -234,7 +239,9 @@ def record(results: dict[str, tuple[bool | None, str]], now: datetime | None = N
             if not c.get("alerted"):
                 c.update(alerted=True, last_alert=now.isoformat())
                 out["new"].append(key)
-                log_.append({"at": now.isoformat(), "key": key, "event": "problem", "detail": detail})
+                if not c.get("logged"):
+                    log_.append({"at": now.isoformat(), "key": key, "event": "problem", "detail": detail})
+                c["logged"] = True
             elif now - datetime.fromisoformat(c["last_alert"]) >= REMIND_AFTER:
                 c["last_alert"] = now.isoformat()
                 out["remind"].append(key)
@@ -244,6 +251,17 @@ def record(results: dict[str, tuple[bool | None, str]], now: datetime | None = N
     st["last_check"] = now.isoformat()
     storage.save(KEY, st)
     return out
+
+
+def not_delivered(changes: dict) -> None:
+    """The phone alert couldn't be sent (often the same internet problem it was about): try again at the
+    next check instead of counting it as sent."""
+    st = load()
+    for key in changes["new"] + changes["remind"]:
+        c = st["checks"].get(key)
+        if c and c.get("status") == "problem":
+            c.update(alerted=False, last_alert=None)
+    storage.save(KEY, st)
 
 
 def summary() -> dict:

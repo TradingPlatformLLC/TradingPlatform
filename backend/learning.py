@@ -213,7 +213,7 @@ def target_day(now: datetime) -> date:
     return d
 
 
-SESSION_OPEN, SESSION_CLOSE = (9, 30), (16, 0)
+SESSION_OPEN = (9, 30)
 SESSION_MINUTES = 390
 
 
@@ -1014,6 +1014,7 @@ def update(spy: pd.DataFrame, data_is_real: bool, now: datetime | None = None) -
     return n
 
 
+@_one_at_a_time
 def reset() -> dict:
     model = default_model()
     model["reset_at"] = model["created_at"]  # a rebuild after a deletion only replays days after this
@@ -1191,7 +1192,7 @@ def log_later_news(watch: dict | None, now: datetime | None = None) -> int:
         return 0
     scanned = datetime.fromisoformat(rec["scanned_at"]).astimezone(ET)
     opened = _session_time(rec["target_date"], SESSION_OPEN)
-    closed = _session_time(rec["target_date"], SESSION_CLOSE)
+    closed = _close_at(date.fromisoformat(rec["target_date"]))  # 1:00 PM on a half day
     later = rec.setdefault("later_news", [])
     seen = {" ".join(x["title"].lower().split()) for x in later}
     added = 0

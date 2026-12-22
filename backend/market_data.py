@@ -61,7 +61,7 @@ def _download_unlocked(symbol: str, period: str) -> tuple[pd.DataFrame, dict | N
 
 def _session(ts: pd.Timestamp) -> str:
     t = ts.time()
-    return "pre-market" if t < OPEN else "regular" if t < CLOSE else "after-hours"
+    return "pre-market" if t < OPEN else "regular" if t < dtime(*market_close(ts.date())) else "after-hours"
 
 
 def normalize_intraday(intraday: pd.DataFrame | None) -> pd.DataFrame | None:
@@ -112,7 +112,7 @@ def apply_intraday(daily: pd.DataFrame, intraday: pd.DataFrame | None,
     session = _session(ts) if ts.date() == now.date() else "closed"
     # After-hours trades compare with that day's close; earlier ones with the previous close.
     closes, day0 = df["Close"], pd.Timestamp(ts.date())
-    ref = closes[closes.index <= day0] if ts.time() >= CLOSE else closes[closes.index < day0]
+    ref = closes[closes.index <= day0] if ts.time() >= close_t else closes[closes.index < day0]
     ref_close = float(ref.iloc[-1]) if len(ref) else None
     quote = {
         "price": round(price, 2),
@@ -201,6 +201,27 @@ def get_daily(symbol: str, force: bool = False) -> tuple[pd.DataFrame, str]:
         if hit:
             return hit[1], "cache"
         return demo_series(symbol), "demo"
+
+
+def settled_daily(symbol: str, force: bool = False) -> tuple[pd.DataFrame, str]:
+    """get_daily for grading: without any day whose official close wasn't in yet when the prices were
+    downloaded. After a failed download get_daily serves the last copy it has, which may hold a 3:50 PM
+    price as today's "close"; grading on that would be wrong for good."""
+    df, src = get_daily(symbol, force)
+    hit = _CACHE.get(symbol)
+    if src == "demo" or not hit or df.empty:
+        return df, src
+    fetched = datetime.fromtimestamp(hit[0], ET)
+    last = df.index[-1].date()
+    h, m = market_close(last)
+    settled = datetime.combine(last, dtime(h, m), tzinfo=ET) + timedelta(minutes=15)
+    return (df[df.index < pd.Timestamp(last)] if fetched < settled else df), src
+
+
+def price_age_minutes(symbol: str) -> float | None:
+    """How long ago this symbol's prices were downloaded (None: never)."""
+    hit = _CACHE.get(symbol)
+    return (time.time() - hit[0]) / 60 if hit else None
 
 
 def latest_quote(symbol: str) -> dict | None:
