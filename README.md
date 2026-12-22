@@ -180,7 +180,9 @@ was closer. The dashboard shows today's saved forecast under the day score; Scor
 **Close forecast** column (✓/✗ at the close), a **Close forecast accuracy** card (direction right
 compared with "always up", average miss in % and in expected moves, how often the close landed in the
 range, AI against formula) and the full forecast in each day's pop-up. Later scans that day don't
-change it. The day score is still saved, graded and learned from as before.
+change it: each makes a **new prediction** from the latest news, charts and price, shown just below the
+original on the dashboard and sent to your phone. It's replaced by the next scan and never saved in Score
+History, graded or learned from. The day score is still saved, graded and learned from as before.
 
 **Prediction or reaction?** Each prediction records when it was made: **before the open** (a true
 forecast) or **after the open** (tagged "after open" in the table). Whatever SPY had already moved by

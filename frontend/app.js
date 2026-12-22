@@ -344,15 +344,19 @@ function renderDashboard(d) {
     + `Walk me through the news score and the ${FRAME_INFO[view.span].name} technical score.`;
   $("alignment").className = `alignment ${o.alignment.status}`;
   $("alignment").textContent = o.alignment.text;
-  const sp = d.saved_prediction, f = sp?.forecast;
-  $("todayForecast").hidden = !f;
-  if (f) {
-    const r = f.result;
-    $("todayForecast").innerHTML = `<div class="card-title">Today's close forecast <span class="muted small">· saved ${esc(fmtTime(f.made_at))}</span></div>
-      <div><span class="${f.direction === "up" ? "bull" : f.direction === "down" ? "bear" : "muted"}-text"><strong>${ARROW[f.direction]} ${esc(f.direction)} ${pct2(f.change_pct)}</strong></span>
-        → close <strong>${fmt(f.close, 2)}</strong> <span class="muted small">· likely ${fmt(f.range[0], 2)}–${fmt(f.range[1], 2)}${f.prob_up != null ? ` · ${f.prob_up}% chance up` : ""}</span></div>
+  const n = d.new_forecast, sp = d.saved_prediction, f = sp?.forecast;
+  $("todayForecast").hidden = !f && !n;
+  if (f || n) {
+    const r = f?.result;
+    const line = (x) => `<div><span class="${x.direction === "up" ? "bull" : x.direction === "down" ? "bear" : "muted"}-text"><strong>${ARROW[x.direction]} ${esc(x.direction)} ${pct2(x.change_pct)}</strong></span>
+        → close <strong>${fmt(x.close, 2)}</strong> <span class="muted small">· likely ${fmt(x.range[0], 2)}–${fmt(x.range[1], 2)}${x.prob_up != null ? ` · ${x.prob_up}% chance up` : ""}</span></div>`;
+    $("todayForecast").innerHTML = `${f ? `<div class="card-title">${n ? "Original forecast" : "Today's close forecast"} <span class="muted small">· saved ${esc(fmtTime(f.made_at))}</span></div>
+      ${line(f)}
       ${r ? `<div class="small">Closed ${fmt(r.close, 2)} (${pct2(r.actual_pct)}) – <span class="hit ${r.direction_hit ? "yes" : "no"}">${r.direction_hit ? "✓ right" : "✗ wrong"}</span></div>`
-        : `<div class="muted small">SPY now ${fmt(t.price, 2)} (${pct2(t.change_pct)}). Graded at the close in Score History.</div>`}`;
+        : `<div class="muted small">SPY now ${fmt(t.price, 2)} (${pct2(t.change_pct)}). Graded at the close in Score History.</div>`}` : ""}
+      ${n ? `<div class="new-forecast"><div class="card-title">New prediction <span class="muted small">· latest scan, ${esc(fmtTime(n.made_at))}</span>${info("Made by the latest full scan from the newest news, charts and price. The next scan replaces it. It isn't saved to Score History or graded: only the original forecast is")}</div>
+      ${line(n)}
+      ${n.drivers?.length ? `<div class="muted small">${esc(n.drivers.slice(0, 2).join(" · "))}</div>` : ""}</div>` : ""}`;
   }
 
   setScore($("newsScore"), o.news_score);
@@ -1726,7 +1730,7 @@ function renderScan(s) {
         + (s.filled?.length ? ` and added the ${s.filled.map((x) => FRAME_INFO[x].name).join(" and ")} score it was missing` : "")
       : "dashboard, scores and history are updated")
       + incrementalText(s.incremental)
-      + (s.forecast ? ` · Today's close forecast: ${ARROW[s.forecast.direction]} ${pct2(s.forecast.change_pct)} → ${fmt(s.forecast.close, 2)}` : "")
+      + (s.forecast ? ` · ${s.history_kept_from ? "New prediction" : "Today's close forecast"}: ${ARROW[s.forecast.direction]} ${pct2(s.forecast.change_pct)} → ${fmt(s.forecast.close, 2)}` : "")
       + ((n) => n ? ` · ${n} event result${n === 1 ? "" : "s"} added to the calendar` : "")((s.results_found?.earnings || 0) + (s.results_found?.releases || 0))
       + (s.final_graded ? ` · Final grade done first: ${s.final_graded} prediction${s.final_graded === 1 ? "" : "s"} graded against the close – see Score History` : "")
       + (s.final_grade_at ? ` · Today's final grade runs at ${fmtTime(s.final_grade_at)}, once the official close is in (leave the program on, or run a full scan after then)` : "")

@@ -71,7 +71,8 @@ def defaults() -> dict:
         "trade_style": "1-2dte",
         "grade_after_close_minutes": 15,
         "notify_topic": "",          # ntfy topic the phone subscribes to ("" = notifications off)
-        "notify_when": "first",      # see notify.WHEN
+        "notify_when": "every",      # see notify.WHEN
+        "notify_when_version": 2,    # 2: every scan has its own prediction to send (see get)
         "notify_data_problems": True,  # phone alert when a data source stops working (health.py)
         "notify_final_grade": True,    # the day's final grade, with why it was right or wrong (day_review.py)
         "chart": dict(CHART_DEFAULTS),
@@ -82,6 +83,8 @@ def get() -> dict:
     saved = storage.load(KEY) or {}
     base = defaults()
     out = {**base, **{k: v for k, v in saved.items() if k in base}}
+    if "notify_when_version" not in saved:  # chosen before later scans made predictions: send every scan now
+        out["notify_when"] = base["notify_when"]
     out["chart"] = {**CHART_DEFAULTS, **{k: v for k, v in (saved.get("chart") or {}).items() if k in CHART_DEFAULTS}}
     return out
 

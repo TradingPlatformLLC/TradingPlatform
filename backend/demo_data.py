@@ -273,3 +273,13 @@ def sample_news_watch(brief: dict) -> dict:
              "published": (now - timedelta(minutes=9 * (i + 1))).isoformat()} for i, t in enumerate(titles)]}
     return {"checked_at": now.isoformat(), "since": brief["generated_at"],
             "total_new": sum(v["count"] for v in cats.values()), "failed_sources": 0, "categories": cats}
+
+
+def sample_new_forecast(original: dict) -> dict:
+    """Demo mode: what a later scan's forecast looks like below the original one."""
+    made = datetime.fromisoformat(original["made_at"]) + timedelta(hours=2, minutes=30)
+    pct = round(original["change_pct"] + 0.18, 2)
+    prev, half = original["prev_close"], (original["range"][1] - original["range"][0]) * 0.4
+    close = round(prev * (1 + pct / 100), 2)
+    return {**original, "made_at": made.isoformat(), "change_pct": pct, "close": close, "direction": "up",
+            "range": [round(close - half, 2), round(close + half, 2)], "prob_up": 64}

@@ -286,16 +286,6 @@ def drop_stand_ins(preds: list[dict]) -> list[dict]:
     return [p for p in preds if p.get("outcome") or made_on_target_day(p)]
 
 
-@_one_at_a_time
-def needs_forecast(now: datetime | None = None) -> bool:
-    """Would a full scan now save a new prediction (so it should make the day's forecast)?"""
-    now = now or datetime.now(ET)
-    if prediction_blocked(now):
-        return False
-    today = now.astimezone(ET).date().isoformat()
-    return not any(p["target_date"] == today for p in load_preds())
-
-
 def record_prediction(brief: dict, tech: dict, model: dict, now: datetime | None = None,
                       forecast: dict | None = None) -> dict:
     now = now or datetime.now(ET)

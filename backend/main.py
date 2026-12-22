@@ -20,7 +20,7 @@ from fastapi.staticfiles import StaticFiles
 
 from . import breadth, day_review, health, news_sources, world, positioning, calendar_service, catalyst_schedule, chat, notify, event_results, forecast, volatility, learning, market_data, news_watch, scoring, storage, user_settings, llm, ai_models
 from .config import APP_VERSION, FRONTEND_DIR, settings
-from .demo_data import sample_brief, sample_news_watch
+from .demo_data import sample_brief, sample_new_forecast, sample_news_watch
 from .market_calendar import is_trading_day, market_close
 from .market_data import frame_technicals, get_daily, get_daily_now, intraday_chart, latest_quote, settled_daily
 from .technicals import analyze, label_for
@@ -309,6 +309,7 @@ def build_dashboard() -> dict:
                        "overall": {"score": v_score, "label": scoring.label_for(v_score), "alignment": v_align},
                        "bias": scoring.trade_bias(v_score, v_align, expected_move, high_impact_today, vol)}
 
+    saved = saved_prediction_summary()
     return {
         "as_of": datetime.now(ET).isoformat(),
         "market_open_today": is_trading_day(today),
@@ -330,7 +331,8 @@ def build_dashboard() -> dict:
         "brief": brief,
         "brief_stale": stale,
         "technicals": tech,
-        "saved_prediction": saved_prediction_summary(),
+        "saved_prediction": saved,
+        "new_forecast": new_forecast(saved),
         "events_today": events_today,
         "recent_results": [e for e in calendar_service.recent_events(3) if e.get("result")],
         "upcoming_high_impact": upcoming,
@@ -366,13 +368,34 @@ def save_scan_results(brief: dict, tech: dict, day_forecast: dict | None = None)
     grade_predictions()
     if bad_prices(tech):
         return {"saved": False, "reason": bad_prices(tech)}
-    return learning.record_prediction(brief, tech, learning.load_model(), forecast=day_forecast)
+    rec = learning.record_prediction(brief, tech, learning.load_model(), forecast=day_forecast)
+    if rec.get("kept") and day_forecast:  # a later scan of the day: the original forecast stays as it is
+        storage.save(NEW_FORECAST_KEY, {"target_date": rec["target_date"], "forecast": day_forecast})
+    return rec
+
+
+NEW_FORECAST_KEY = "forecast_latest"  # the newest later scan's forecast: for the dashboard and phone only
+
+
+def new_forecast(saved: dict | None) -> dict | None:
+    """The latest later scan's forecast for the same day as the saved (original) one, or None. It never
+    goes into Score History: only the original is graded and learned from."""
+    if not saved or saved.get("graded"):
+        return None
+    if settings.demo_mode:
+        return sample_new_forecast(saved["forecast"])
+    latest = storage.load(NEW_FORECAST_KEY) or {}
+    f = latest.get("forecast")
+    if not f or latest.get("target_date") != saved["target_date"] or \
+            datetime.fromisoformat(f["made_at"]) <= datetime.fromisoformat(saved["scanned_at"]):
+        return None
+    return f
 
 
 async def make_day_forecast(brief: dict, tech: dict) -> dict | None:
-    """The first full scan of a trading day predicts today's close (see forecast.py). Later scans don't:
-    the day keeps the forecast made first, like its prediction."""
-    if bad_prices(tech) or not await asyncio.to_thread(learning.needs_forecast):
+    """Every full scan before the close predicts today's close (see forecast.py). The day's first one is
+    saved and graded; a later scan's is shown below it (save_scan_results)."""
+    if bad_prices(tech) or learning.prediction_blocked(datetime.now(ET)):
         return None
     model = learning.load_model()
     return await forecast.make(brief, tech, technical_summary(tech, model), calendar_service.events_on(today_et()),

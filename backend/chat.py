@@ -107,6 +107,8 @@ HOW_SCORES_WORK = f"""HOW THE APP'S NUMBERS ARE MADE (use this to explain; never
    day score as a move: 40 points = one VIX-expected daily move). The blend weight is learned: after each
    graded day it moves toward whichever was closer. Score History grades the forecast against the real close
    (direction right or wrong, the miss in % and in expected moves, whether the close landed in the range).
+   Every later full scan before the close makes a NEW prediction too: shown below the original on the
+   dashboard and sent to the phone, but never saved in Score History, graded or learned from.
    SURPRISE NEWS: at the final grade (after the close) the app does one last headline check, then the
    AI scores ONLY the headlines that came out after the scan, with the same rubric (e.g. a war announced
    at noon: Geopolitics -85). The morning scores are never changed, and the day still counts as a hit or
@@ -405,6 +407,11 @@ def snapshot(dash: dict, history: dict | None, page: str, asked: str = "", chart
     if sv.get("forecast"):
         out += ["", *[x for x in _prediction_detail({**sv, "label": "", "categories": []}, {})
                       if x.startswith("CLOSE FORECAST")]]
+    if dash.get("new_forecast"):
+        out += ["(The forecast above is the day's ORIGINAL, the one that is graded. A later scan made this NEW one, "
+                "shown below it and not graded:)",
+                *[x for x in _prediction_detail({**sv, "label": "", "categories": [], "forecast": dash["new_forecast"]}, {})
+                  if x.startswith("CLOSE FORECAST")]]
     # --- calendar
     ev = dash.get("events_today") or []
     from .event_results import result_text
