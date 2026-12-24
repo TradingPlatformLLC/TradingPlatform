@@ -62,7 +62,7 @@ def _row(sym: str, q: dict) -> dict:
     return row
 
 
-FUTURES = [s for s in MARKETS if s.endswith("=F")]
+FUTURES = [s for s in MARKETS if s.endswith("=F")] + ["DX-Y.NYB"]  # and the dollar index, which trades the same hours
 RETRY_AFTER = timedelta(minutes=60)  # futures trade almost around the clock: an older price is asked for again
 STALE_AFTER = timedelta(hours=6)     # still older than this: shown with the time of its last trade
 
