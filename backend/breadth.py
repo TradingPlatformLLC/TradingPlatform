@@ -6,7 +6,7 @@ Three readings, each optional (a missing one is left out):
   SPY is market-cap weighted, so when they move together SPY follows.
 * Breadth – RSP, the equal-weight S&P 500 ETF: every stock counts the same, so it shows what the
   typical stock is doing. SPY up while RSP is down = a narrow rally carried by a few names.
-* 2-year Treasury yield – the most Fed-sensitive yield: falling = the market expects easier policy
+* 2-year Treasury yield (the 5-year when Yahoo's 2-year is behind) – the most Fed-sensitive yield: falling = the market expects easier policy
   (bullish for stocks), rising = tighter.
 
 "Today" is the latest price (pre-market included) against the previous session's close, so a morning
@@ -19,7 +19,7 @@ from __future__ import annotations
 import logging
 import math
 import time
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from .config import settings
@@ -34,14 +34,28 @@ LEADERS = {"NVDA": 7.0, "MSFT": 6.5, "AAPL": 6.5, "AMZN": 4.0, "GOOGL": 3.8, "ME
 NAMES = {"NVDA": "Nvidia", "MSFT": "Microsoft", "AAPL": "Apple", "AMZN": "Amazon", "GOOGL": "Alphabet",
          "META": "Meta", "AVGO": "Broadcom", "TSLA": "Tesla", "BRK-B": "Berkshire Hathaway", "JPM": "JPMorgan Chase"}
 EQUAL_WEIGHT = "RSP"
-TWO_YEAR = ("2YY=F", "^FVX")  # Yahoo's 2-year yield (CBOT 2-year yield futures); the 5-year if it's missing
+TWO_YEAR = ("2YY=F", "^FVX")  # Yahoo's 2-year yield (CBOT 2-year yield futures, which often go days
+# without a trade on Yahoo); the 5-year when it's missing or behind (_pick_yield)
 YIELD_NAMES = {"2YY=F": "2-year", "^FVX": "5-year"}
 CACHE_SECONDS = 300
 _cache: dict = {}
 
 
+OLD_MINUTES = timedelta(hours=12)  # minute bars this old give way to a newer daily bar
+YIELD_MAX_AGE = timedelta(days=4)  # a long weekend
+
+
+def _pick_yield(ch: dict, today: date) -> str | None:
+    """The 2-year yield, unless its latest or previous reading is from an earlier day than the 5-year's:
+    then it's stuck, or its change covers several days. None when neither has a recent reading."""
+    two, five = (s if s in ch and today - date.fromisoformat(ch[s]["date"]) <= YIELD_MAX_AGE else None for s in TWO_YEAR)
+    if two and five and (ch[two]["date"] < ch[five]["date"] or ch[two]["prev_date"] < ch[five]["prev_date"]):
+        return five
+    return two or five
+
+
 def _changes(symbols: list[str]) -> dict[str, dict]:
-    """{symbol: {"price", "prev_close", "change_pct", "time"}} from Yahoo: the latest price (extended
+    """{symbol: {"price", "prev_close", "change_pct", "time", "date", "prev_date"}} from Yahoo: the latest price (extended
     hours included) against the close of the session before the latest one. Two batch downloads.
 
     "The latest session" is today in New York time, or later for a market already trading tomorrow's
@@ -67,16 +81,22 @@ def _changes(symbols: list[str]) -> dict[str, dict]:
             if prev.empty:
                 continue
             prev_close = float(prev.iloc[-1])
-            last, when = float(d.iloc[-1]), None
+            last, when, day = float(d.iloc[-1]), None, d.index[-1].date()
             try:
                 m = minute[s]["Close"].dropna() if len(symbols) > 1 else minute["Close"].dropna()
             except KeyError:
                 m = pd.Series(dtype=float)
             if not m.empty:
-                last, when = float(m.iloc[-1]), pd.Timestamp(m.index[-1]).isoformat()
+                at = pd.Timestamp(m.index[-1])
+                aware = at.tz_localize(ET) if at.tzinfo is None else at.tz_convert(ET)
+                # Yahoo's minute bars can stop a day early (Treasury yields before mid-morning) while the
+                # daily bar already has today's price: then the daily one is the latest
+                if not (len(d) and d.index[-1].date() > aware.date() and datetime.now(ET) - aware > OLD_MINUTES):
+                    last, when, day = float(m.iloc[-1]), at.isoformat(), aware.date()
             if prev_close > 0 and not math.isnan(last):
                 out[s] = {"price": round(last, 3), "prev_close": round(prev_close, 3),
-                          "change_pct": round((last / prev_close - 1) * 100, 3), "time": when}
+                          "change_pct": round((last / prev_close - 1) * 100, 3), "time": when,
+                          "date": day.isoformat(), "prev_date": prev.index[-1].date().isoformat()}
         except Exception as exc:  # one bad symbol doesn't spoil the rest
             log.warning("breadth: no usable data for %s (%s)", s, exc)
     return out
@@ -117,7 +137,7 @@ def _fetch(force: bool) -> dict:
                   "fetched_at": datetime.now(ET).isoformat(), "source": "live"}
     if EQUAL_WEIGHT in ch:
         data["rsp_change_pct"] = ch[EQUAL_WEIGHT]["change_pct"]
-    y = next((s for s in TWO_YEAR if s in ch), None)
+    y = _pick_yield(ch, datetime.now(ET).date())
     if y:  # quoted in percent (3.95 = 3.95%): the change in basis points
         data.update(yield_name=YIELD_NAMES[y], **{"yield": ch[y]["price"]},
                     yield_change_bp=round((ch[y]["price"] - ch[y]["prev_close"]) * 100, 1))
@@ -175,7 +195,7 @@ def score(data: dict | None, spy_change_pct: float) -> tuple[float | None, str, 
                    f"{'falling yields = easier Fed expectations, good for stocks' if dy < 0 else 'rising yields = tighter Fed expectations, a headwind' if dy > 0 else 'unchanged'}; "
                    f"-2.5 x change, limited to ±25 = {yp:+.0f} pts")
     if not used:
-        return None, "data unavailable", ["No data for the biggest stocks, RSP or the 2-year yield, so this part "
+        return None, "data unavailable", ["No data for the biggest stocks, RSP or Treasury yields, so this part "
                                           "is left out (weight 0)"]
     final = _clamp(pts, -100, 100)
     why.append(f"Total {pts:+.0f}" + (f", capped to {final:+.0f}" if round(pts) != round(final) else ""))
