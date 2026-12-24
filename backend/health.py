@@ -141,6 +141,8 @@ def check_market(t: dict | None, now: datetime) -> dict[str, tuple[bool | None, 
     out["breadth"] = (True, f"{n} of {want_n} holdings priced") if n >= want_n - 2 \
         else (False, f"only {n} of {want_n} holdings priced")
 
+    from .world import last_trade
+
     w = t.get("world") or {}
     rows = w.get("markets") or []
     if len(rows) < 10:
@@ -149,7 +151,7 @@ def check_market(t: dict | None, now: datetime) -> dict[str, tuple[bool | None, 
         es = next((r for r in rows if r["symbol"] == "ES=F"), None)
         old = es and es.get("time") and sess in ("pre", "open") and \
             datetime.fromisoformat(es["time"]).astimezone(ET) < now - timedelta(hours=6)
-        out["world"] = (False, f"S&P futures last traded {es['time']}: stale") if old \
+        out["world"] = (False, f"S&P futures price is old: Yahoo's latest is from {last_trade(es)}") if old \
             else (True, f"{len(rows)} of 13 markets")
     return out
 

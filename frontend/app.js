@@ -250,8 +250,8 @@ function renderWorld(w) {
     const val = r.kind === "yield" ? `${fmt(r.price, 2)}%` : fmt(r.price, r.price >= 1000 ? 0 : 2);
     const chText = r.kind === "yield" ? `${ch >= 0 ? "+" : ""}${fmt(ch, 0)} bp` : pct2(ch);
     return `${head}<tr title="${esc(r.name)} · previous close ${fmt(r.prev_close, 2)}${r.time ? ` · last trade ${esc(fmtDateTime(r.time))}` : ""}">
-      <td>${esc(r.name)}</td><td class="num">${val}</td>
-      <td class="num"><strong class="${tone_}-text">${chText}</strong></td></tr>`;
+      <td>${esc(r.name)}${r.stale ? `<div class="muted small">old: last trade ${esc(fmtDateTime(r.time))}</div>` : ""}</td><td class="num">${val}</td>
+      <td class="num"><strong class="${r.stale ? "muted" : tone_}-text">${chText}</strong></td></tr>`;
   }).join("");
   $("worldAsOf").textContent = w.fetched_at ? `${w.source === "demo" ? "sample · " : ""}${fmtTime(w.fetched_at)}` : "";
 }
